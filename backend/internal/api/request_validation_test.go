@@ -2,16 +2,176 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"icomic/backend/gen"
-	"icomic/backend/internal/domain"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	"icomic/backend/gen"
+	"icomic/backend/internal/domain"
+	"icomic/backend/internal/jobs"
 )
+
+type registeredPublicRoute struct {
+	method, path, handler string
+}
+
+func registeredPublicRoutes(t *testing.T) []registeredPublicRoute {
+	t.Helper()
+	source, err := parser.ParseFile(token.NewFileSet(), "router.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routes []registeredPublicRoute
+	ast.Inspect(source, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		if !ok || name.Name != "handle" {
+			return true
+		}
+		pattern, ok := call.Args[0].(*ast.BasicLit)
+		if !ok {
+			t.Fatal("authenticated route needs a literal pattern for boundary testing")
+		}
+		handler, ok := call.Args[1].(*ast.SelectorExpr)
+		if !ok {
+			t.Fatal("authenticated route needs an explicit handler for boundary testing")
+		}
+		raw, err := strconv.Unquote(pattern.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		method, path, ok := strings.Cut(raw, " ")
+		if !ok {
+			t.Fatalf("route has no HTTP method: %q", raw)
+		}
+		routes = append(routes, registeredPublicRoute{method, path, handler.Sel.Name})
+		return true
+	})
+	if len(routes) == 0 {
+		t.Fatal("no authenticated routes found")
+	}
+	return routes
+}
+
+func TestRegisteredObjectRoutesRejectInvalidMissingAndForeignIDs(t *testing.T) {
+	server, handler, repo, projectID, pageID := paintedPageFixture(t)
+	ctx := context.Background()
+	characters, err := repo.ListCharacters(ctx, projectID)
+	if err != nil || len(characters) != 1 {
+		t.Fatalf("seeded characters: %v, %v", characters, err)
+	}
+	page, err := repo.GetPage(ctx, pageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _, err := server.JobService.CreateJob(ctx, jobs.CreateJobRequest{
+		ProjectID: projectID, UserID: "owner", JobType: "draft_sketch",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	export := &domain.Export{ProjectID: projectID, Status: "completed"}
+	if err := repo.CreateExport(ctx, export); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{
+		"projects": projectID, "pages": pageID, "characters": characters[0].ID,
+		"chapters": page.ChapterID, "panels": page.PanelIDs[0], "generation-jobs": job.ID,
+		"exports": export.ID,
+	}
+	for _, route := range registeredPublicRoutes(t) {
+		if !strings.Contains(route.path, "{id}") {
+			continue
+		}
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			objectType := strings.Split(route.path, "/")[3]
+			foreignID := ids[objectType]
+			if foreignID == "" {
+				t.Fatalf("no foreign %s fixture", objectType)
+			}
+			body := ""
+			switch route.handler {
+			case "EstimateCost":
+				body = `{"stage":"draft_sketch","image_count":1}`
+			case "UpdatePanel":
+				body = `{"scene_description":"A valid panel edit"}`
+			}
+			foreignStatus := http.StatusForbidden
+			switch route.handler {
+			case "ListCharacters", "AnalyzeScript", "GenerateChapters", "ListChapters":
+				foreignStatus = http.StatusNotFound
+			}
+			for _, check := range []struct {
+				name, id string
+				status   int
+			}{
+				{"malformed", "invalid-id", http.StatusBadRequest},
+				{"missing", uuid.NewString(), http.StatusNotFound},
+				{"foreign", foreignID, foreignStatus},
+			} {
+				path := strings.NewReplacer("{id}", check.id, "{panel_id}", page.PanelIDs[0],
+					"{utterance_id}", "test-utterance").Replace(route.path)
+				if strings.Contains(path, "{") {
+					t.Fatalf("missing fixture substitution for %s", path)
+				}
+				req := httptest.NewRequest(route.method, path, strings.NewReader(body))
+				req.Header.Set("X-User-ID", "another-user")
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != check.status {
+					t.Errorf("%s %s: got %d, want %d: %s", check.name, path, rec.Code, check.status, rec.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestSavedScriptReachesAnalysisWithoutChangingBytes(t *testing.T) {
+	server, handler, repo := setupTestServer(true, "test-user")
+	ctx := context.Background()
+	project := &domain.Project{UserID: "test-user", OriginalScript: "Previous draft"}
+	if err := repo.CreateProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	source := "  # Café at dawn\r\n\r\nNia sketches a bird.\r\n"
+	body, err := json.Marshal(map[string]string{"original_script": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests []gen.AnalyzeScriptRequest
+	server.AIClient.(*gen.FakeAIServiceClient).AnalyzeScriptFunc = func(ctx context.Context, req gen.AnalyzeScriptRequest) (*gen.AnalyzeScriptResponse, error) {
+		requests = append(requests, req)
+		return gen.NewFakeAIServiceClient().AnalyzeScript(ctx, req)
+	}
+	path := "/api/v1/projects/" + project.ID
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, path, strings.NewReader(string(body))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("script save: %d %s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path+"/analyze", nil))
+	if rec.Code != http.StatusAccepted || len(requests) != 1 || requests[0].Script != source {
+		t.Fatalf("analysis response %d, script requests %+v", rec.Code, requests)
+	}
+	saved, err := repo.GetProject(ctx, project.ID)
+	if err != nil || saved.OriginalScript != source {
+		t.Fatalf("persisted script = %+v, %v", saved, err)
+	}
+}
 
 // Exercise the public HTTP boundary before any project, job or paid call exists.
 func TestPublicRequestValidation(t *testing.T) {

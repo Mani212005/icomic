@@ -136,6 +136,41 @@ func TestRealDBApprovalStampsEntityAndRecordTogether(t *testing.T) {
 	}
 }
 
+func TestRealDBApprovalRouteRejectsMissingAndForeignEntities(t *testing.T) {
+	c := newCoherenceDB(t)
+	_, foreignProject := realUserProject(t, c.repo, c.ctx)
+	foreign := &domain.Character{
+		ProjectID: foreignProject.ID, Name: "Foreign hero", ReferenceImageURL: "/media/hero.png",
+	}
+	must(t, c.repo.CreateCharacter(c.ctx, foreign))
+	server := api.NewServer(c.repo, credits.NewPersistentCreditService(c.repo),
+		jobs.NewPersistentJobService(c.repo), gen.NewFakeAIServiceClient(),
+		auth.NewDevAuthenticator(true, c.user.ID), auth.NewDefaultImageHosting("/media"), 2)
+	handler := server.NewRouter()
+	for _, tc := range []struct {
+		id     string
+		status int
+	}{
+		{uuid.NewString(), http.StatusNotFound},
+		{foreign.ID, http.StatusForbidden},
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost,
+			"/api/v1/characters/"+tc.id+"/approve", nil))
+		if response.Code != tc.status {
+			t.Errorf("approval of %s: got %d, want %d: %s", tc.id, response.Code, tc.status, response.Body)
+		}
+		if _, err := c.repo.GetLatestApproval(c.ctx, "character_reference", tc.id); !errors.Is(err, db.ErrNotFound) {
+			t.Errorf("approval record for %s: %v", tc.id, err)
+		}
+	}
+	saved, err := c.repo.GetCharacter(c.ctx, foreign.ID)
+	must(t, err)
+	if saved.ApprovedAt != nil {
+		t.Fatal("foreign character was stamped")
+	}
+}
+
 func TestRealDBPanelEditPersistsActivityAndStalesPagesTogether(t *testing.T) {
 	c := newCoherenceDB(t)
 	chapter := c.chapter(t, 1)

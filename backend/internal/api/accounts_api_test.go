@@ -3,12 +3,13 @@ package api_test
 import (
 	"bytes"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -686,15 +687,45 @@ func TestSessionCookieDoesNotAuthenticateWithSwappedHeaders(t *testing.T) {
 func TestProjectCreationPathsAllEnforceTheLimit(t *testing.T) {
 	// The unrestricted Repository.CreateProject exists for seeding only. Request handlers must go
 	// through CreateProjectForAccount so every creating path obeys the same rule.
-	files, _ := filepath.Glob("*.go")
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
-		src, _ := os.ReadFile(f)
-		if regexp.MustCompile(`\.CreateProject\(`).Match(src) {
-			t.Errorf("%s calls the unrestricted CreateProject; use CreateProjectForAccount", f)
+		positions := token.NewFileSet()
+		source, err := parser.ParseFile(positions, f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
 		}
+		ast.Inspect(source, func(node ast.Node) bool {
+			if selector, ok := node.(*ast.SelectorExpr); ok && selector.Sel.Name == "CreateProject" {
+				// The router must be able to refer to its own HTTP handler.
+				if ident, ok := selector.X.(*ast.Ident); f == "router.go" && ok && ident.Name == "s" {
+					return true
+				}
+				t.Errorf("%s uses unrestricted CreateProject; use CreateProjectForAccount", positions.Position(selector.Pos()))
+			}
+			return true
+		})
+	}
+	for _, route := range registeredPublicRoutes(t) {
+		if route.handler != "CreateProject" {
+			continue
+		}
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			browser := newAccountHarness(t).newBrowser()
+			browser.guest()
+			if res := browser.createProject("Existing"); res.Code != http.StatusCreated {
+				t.Fatalf("could not exhaust guest limit: %d %s", res.Code, res.Body)
+			}
+			res := browser.do(route.method, route.path, map[string]any{"title": "Overflow", "original_script": "Test story"})
+			if res.Code != http.StatusForbidden || res.code() != "project_limit_reached" {
+				t.Fatalf("creation route bypassed guest limit: %d %s", res.Code, res.Body)
+			}
+		})
 	}
 }
 
