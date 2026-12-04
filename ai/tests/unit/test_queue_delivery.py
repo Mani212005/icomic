@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 from fakeredis import FakeRedis
 
 from app.adapters.meta_http import MetaContentPolicyError, MetaRateLimitError
@@ -28,17 +29,21 @@ def test_interrupted_claim_fails_without_repeating_provider_call(monkeypatch):
     envelope = queue.dequeue(QUEUE)
     assert envelope is not None
     assert queue.get_job(QUEUE, "key")["status"] == "running"
-    # Simulate process death before saving a provider response.
-    now[0] += 11
     worker = GenerationWorker(RedisQueueAdapter(client=queue.client))
     worker.register("image", lambda request: (_ for _ in ()).throw(AssertionError("repeated call")))
+    now[0] += 9
+    assert not worker.run_once()
+    assert queue.get_job(QUEUE, "key")["status"] == "running"
+    # Simulate process death before saving a provider response.
+    now[0] += 1
     assert worker.run_once() is False
     saved = queue.get_job(QUEUE, "key")
     assert saved["status"] == "uncertain"
     assert "outcome is unknown" in saved["error_message"]
+    assert queue.enqueue(QUEUE, {"operation": "image", "request": {"changed": True}}, "key")
+    assert not worker.run_once()
+    assert queue.get_job(QUEUE, "key") == saved
     # A stale consumer cannot overwrite the terminal state.
-    import pytest
-
     with pytest.raises(RuntimeError, match="no longer owns"):
         queue.finish(envelope, {"status": "done", "response": {}})
 

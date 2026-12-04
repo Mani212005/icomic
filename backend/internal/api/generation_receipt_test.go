@@ -177,7 +177,11 @@ func TestRepeatedKeyRecoversTheSameJobWithoutSecondCharge(t *testing.T) {
 
 	first, _ := f.post("flaky-tunnel-click")
 	original := decodeReceipt(t, first)
-	<-f.started
+	select {
+	case <-f.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dispatcher never started the provider call")
+	}
 
 	again, elapsed := f.post("flaky-tunnel-click")
 	if recovered := decodeReceipt(t, again); recovered.JobID != original.JobID {
@@ -195,5 +199,64 @@ func TestRepeatedKeyRecoversTheSameJobWithoutSecondCharge(t *testing.T) {
 	}
 	if debits() != 1 || f.calls != 1 {
 		t.Fatalf("recovery must not charge or call the provider again, got %d debits %d calls", debits(), f.calls)
+	}
+
+	next, _ := f.post("new-editor-click")
+	later := decodeReceipt(t, next)
+	if later.JobID == original.JobID {
+		t.Fatal("a fresh generation reused the old receipt")
+	}
+	waitFor(t, "later job done", func() bool { return f.job(later.JobID).Status == "done" })
+	late, _ = f.post("flaky-tunnel-click")
+	recovered := decodeReceipt(t, late)
+	if recovered.JobID != original.JobID || recovered.Status != "done" || recovered.EntityID != original.EntityID || recovered.ProjectID != original.ProjectID {
+		t.Fatalf("later generation changed the earlier receipt: %+v", recovered)
+	}
+	if debits() != 2 || f.calls != 2 {
+		t.Fatalf("exactly two generations expected, got %d debits and %d calls", debits(), f.calls)
+	}
+}
+
+func TestPaintedAliasesRecoverTheirEarlierReceiptAfterRegeneration(t *testing.T) {
+	for _, alias := range []string{"painted-page", "line-art"} {
+		t.Run(alias, func(t *testing.T) {
+			server, handler, repo, projectID, pageID := paintedPageFixture(t)
+			path := "/api/v1/pages/" + pageID + "/" + alias
+			calls := 0
+			server.AIClient.(*gen.FakeAIServiceClient).GeneratePaintedPageFunc = func(ctx context.Context, req gen.GeneratePaintedPageRequest) (*gen.GeneratePaintedPageResponse, error) {
+				calls++
+				return gen.NewFakeAIServiceClient().GeneratePaintedPage(ctx, req)
+			}
+			post := func(key string) receiptBody {
+				req := httptest.NewRequest(http.MethodPost, path, nil)
+				req.Header.Set("Idempotency-Key", key)
+				return decodeReceipt(t, serveGeneration(server, handler, req))
+			}
+			earlier := post("earlier-click")
+			later := post("later-click")
+			replay := post("earlier-click")
+			if earlier.JobID == later.JobID || replay.JobID != earlier.JobID ||
+				replay.Status != "done" || replay.EntityID != pageID || replay.ProjectID != projectID {
+				t.Fatalf("alias replay lost its original receipt: %+v", replay)
+			}
+			ctx := context.Background()
+			page, err := repo.GetPage(ctx, pageID)
+			if err != nil || page.PaintedPageImageJobID == nil || *page.PaintedPageImageJobID != later.JobID {
+				t.Fatalf("alias replay changed the later linked art: %+v, %v", page, err)
+			}
+			entries, err := server.CreditService.GetUsageHistory(ctx, "owner")
+			if err != nil {
+				t.Fatal(err)
+			}
+			debits := 0
+			for _, entry := range entries {
+				if entry.TransactionType == "debit" {
+					debits++
+				}
+			}
+			if debits != 2 || calls != 2 {
+				t.Fatalf("three requests must produce two generations, got %d debits and %d provider calls", debits, calls)
+			}
+		})
 	}
 }
