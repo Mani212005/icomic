@@ -299,6 +299,13 @@ jobs:
       - name: Build Application and Check Private Configuration
         run: make check-browser-bundle
 
+      - name: Provision pinned headless Chromium
+        working-directory: frontend
+        run: npm exec -- playwright install --with-deps chromium --only-shell
+
+      - name: Exercise the demo and editor on loopback
+        run: sh scripts/loopback_only.sh make test-browser
+
   e2e:
     name: End-to-End API Integration Suite
     runs-on: ubuntu-latest

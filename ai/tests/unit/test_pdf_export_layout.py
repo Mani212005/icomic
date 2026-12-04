@@ -54,6 +54,33 @@ def test_empty_dialogue_does_not_emit_placeholder_section():
 
 
 @pytest.mark.parametrize("page_size", ["A4", "US_Letter", "Custom_Comic"])
+def test_cover_ink_curve_keeps_its_geometry_and_theme_color(page_size):
+    pdf = PdfWriter(page_size).build_pdf(
+        project_id="brand-layout",
+        title="Brand fixture",
+        include_ai_disclosure=False,
+        pages_data=[{"image_bytes": placeholder_png(32, 48), "page_number": 1}],
+    )
+    curve = re.search(
+        r"([\d.]+) ([\d.]+) ([\d.]+) RG 2\.5 w 1 J\s+"
+        r"([\d.]+) ([\d.]+) m ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) c S",
+        pdf_text(pdf),
+    )
+    assert curve, "Drawing Ink cover mark must remain a rounded vector stroke"
+    *color, x0, y0, x1, y1, x2, y2, x3, y3 = map(float, curve.groups())
+    theme = Path(__file__).parents[3] / "frontend/src/lib/design/theme.css"
+    primary = re.search(r"--brand-primary:\s*#([0-9a-f]{6})", theme.read_text(), re.IGNORECASE)
+    assert primary
+    assert color == pytest.approx(
+        [channel / 255 for channel in bytes.fromhex(primary[1])], abs=0.005
+    )
+    _, height = PdfWriter.PAGE_DIMENSIONS[page_size]
+    assert [x0, height - y0, x1, height - y1, x2, height - y2, x3, height - y3] == pytest.approx(
+        [31, 67.1, 27, 69.4, 22.5, 70.8, 17, 71.3], abs=0.01
+    )
+
+
+@pytest.mark.parametrize("page_size", ["A4", "US_Letter", "Custom_Comic"])
 def test_long_cover_title_wraps_before_cover_details(page_size):
     title = "The Extraordinary Adventures of the Clockwork Cartographer Across Seven Kingdoms"
     pdf = PdfWriter(page_size).build_pdf(

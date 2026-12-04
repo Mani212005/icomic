@@ -98,6 +98,13 @@ test-ai:
 test-frontend:
 	( cd frontend && npm test )
 
+.PHONY: install-browser test-browser
+install-browser:
+	( cd frontend && npm exec -- playwright install chromium --only-shell )
+
+test-browser:
+	( cd frontend && npm run build:demo && node --test tests/browser/*.test.mjs )
+
 # Single-process performance baselines for the image paths (not part of CI); BENCH_ARGS picks cases.
 bench:
 	( cd ai && uv run --frozen python tests/bench/bench.py --trace $(BENCH_ARGS) )
@@ -136,7 +143,8 @@ check: lint test build
 
 # Everything CI runs, in one command: `check` plus the jobs it leaves out. See docs/CI.md.
 # Not covered locally: the service-images job (docker builds) and CI-only setup steps.
-check-ci: check check-contract-models test-contract-compatibility check-adapter-types check-compose test-backup-restore lint-workflows test-backend-realdb test-e2e check-browser-bundle
+.NOTPARALLEL: check check-ci
+check-ci: check check-contract-models test-contract-compatibility check-adapter-types check-compose test-backup-restore lint-workflows test-backend-realdb test-e2e check-browser-bundle test-browser
 
 dev:
 	docker compose -f deploy/docker-compose.yml up --build
