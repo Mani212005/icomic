@@ -308,16 +308,19 @@ def test_overlay_page_gets_one_vision_call_and_returns_boxes(monkeypatch):
     assert body["lettering_subjects_source"] == "vision"
     assert body["lettering_subjects"][0]["character"] == "Nia"
     assert vision.subject_calls == 1
+    assert len(app.state.image_adapter.recorded_calls) == 1
 
 
-def test_baked_page_or_disabled_switch_makes_no_vision_call(monkeypatch):
-    monkeypatch.setenv("LETTERING_OVERLAY_ENABLED", "false")
+@pytest.mark.parametrize("has_document,enabled", [(False, True), (True, False)])
+def test_baked_page_or_disabled_switch_makes_no_vision_call(monkeypatch, has_document, enabled):
+    monkeypatch.setenv("LETTERING_OVERLAY_ENABLED", str(enabled).lower())
     app = create_app()
     with TestClient(app) as client:
         response = client.post(
-            "/internal/v1/generate-painted-page", json=_painted_payload(app, True)
+            "/internal/v1/generate-painted-page", json=_painted_payload(app, has_document)
         )
 
     assert response.status_code == 200, response.text
     assert response.json().get("lettering_subjects_source") is None
     assert app.state.vision_adapter.subject_calls == 0
+    assert len(app.state.image_adapter.recorded_calls) == 1

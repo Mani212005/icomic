@@ -36,7 +36,18 @@ describe('serialized vector rendering', () => {
 	});
 	it('loads complex-script glyph IDs without browser reshaping', async () => {
 		const { container } = render(Layer, { layout: devanagari });
-		await waitFor(() => expect(container.querySelectorAll('[data-line] path').length).toBe(devanagari.bubbles.flatMap((b) => b.lines.flatMap((l) => l.glyphs)).length));
+		const expectedLines = devanagari.bubbles.flatMap((bubble) => bubble.lines);
+		await waitFor(() => expect(container.querySelectorAll('[data-line] path').length).toBe(expectedLines.flatMap((line) => line.glyphs).length));
+		const renderedLines = [...container.querySelectorAll('[data-line]')];
+		expect(renderedLines.map((line) => line.dataset.line)).toEqual(expectedLines.map((line) => line.text));
+		for (const [index, line] of expectedLines.entries()) {
+			const paths = [...renderedLines[index].querySelectorAll('path')];
+			for (const [glyphIndex, glyph] of line.glyphs.entries()) {
+				const position = paths[glyphIndex].getAttribute('transform').match(/^translate\(([^ ]+) ([^)]+)\)/);
+				expect(Number(position[1])).toBeCloseTo(glyph.x * devanagari.page_aspect * 1000, 5);
+				expect(Number(position[2])).toBeCloseTo(glyph.y * 1000, 5);
+			}
+		}
 	});
 });
 
