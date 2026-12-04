@@ -17,7 +17,10 @@ async function choose(view, label, optionValue) {
 	await fireEvent.change(select);
 }
 
-it('shows page-specific lettering warnings returned with a review PDF', async () => {
+it.each([
+	['pdf', 'PDF', 'pdf', 'PDF'],
+	['png', 'PNG', 'zip', 'ZIP']
+])('shows page-specific lettering warnings in %s review exports', async (format, label, extension, downloadLabel) => {
 	const apiClient = {
 		exportProject: vi.fn().mockResolvedValue({
 			export: { id: 'review' },
@@ -26,13 +29,14 @@ it('shows page-specific lettering warnings returned with a review PDF', async ()
 		saveExport: vi.fn().mockResolvedValue()
 	};
 	const view = render(ExportView, { projectId: 'project', apiClient });
-	await fireEvent.click(view.getByRole('button', { name: 'Export PDF' }));
+	if (format === 'png') await choose(view, 'Format', 'png');
+	await fireEvent.click(view.getByRole('button', { name: `Export ${label}` }));
 	const alert = await view.findByRole('alert');
 	expect(alert.textContent).toContain('Page 2: Lettering is stale.');
 	// The file is fetched with the client's credentials, never opened as a bare link.
-	expect(view.queryByRole('link', { name: 'Download PDF' })).toBeNull();
-	await fireEvent.click(view.getByRole('button', { name: 'Download PDF' }));
-	await vi.waitFor(() => expect(apiClient.saveExport).toHaveBeenCalledWith('review', 'pdf'));
+	expect(view.queryByRole('link', { name: `Download ${downloadLabel}` })).toBeNull();
+	await fireEvent.click(view.getByRole('button', { name: `Download ${downloadLabel}` }));
+	await vi.waitFor(() => expect(apiClient.saveExport).toHaveBeenCalledWith('review', extension));
 });
 
 it.each([

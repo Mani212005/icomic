@@ -1,6 +1,9 @@
 """Page-art layout regression tests for PDF export."""
 
+import json
 import re
+import subprocess
+import zipfile
 import zlib
 from hashlib import sha256
 from io import BytesIO
@@ -99,6 +102,62 @@ def test_export_keeps_rgb_master_pixels_and_original_attachment_bytes():
     # Every page keeps its own provider file as well as the earlier master it was drawn from.
     assert current_art in pdf
     assert original_master in pdf
+
+
+@pytest.mark.parametrize("source_state", ["verified", "modified", "missing", "legacy"])
+def test_export_provenance_preserves_distinct_sources_and_reports_unverified_hashes(source_state):
+    storage = FakeStorageAdapter()
+    service = PdfAssemblyService(storage)
+    working = placeholder_png(28, 40)
+    source = placeholder_png(14, 20) + b"original fixture attachment"
+    raw = source if source_state != "modified" else source + b"changed"
+    working_url = storage.put("pages/working.png", working, "image/png")
+    source_url = working_url.replace("working.png", "provider.png")
+    if source_state != "missing":
+        storage.put("pages/provider.png", raw, "image/png")
+    provenance = (
+        {}
+        if source_state == "legacy"
+        else {
+            "source_hash": sha256(source).hexdigest(),
+            "raw_image_url": source_url,
+        }
+    )
+    pages = [PageExportItem(page_number=1, image_url=working_url, provenance_metadata=provenance)]
+    pdf_args = ("fixture-project", "Provenance fixture", "A4", True, pages)
+    zip_args = ("fixture-project", "Provenance fixture", True, pages)
+    if source_state == "missing":
+        for generate, args in (
+            (service.assemble_pdf, pdf_args),
+            (service.assemble_png_zip, zip_args),
+        ):
+            with pytest.raises(ExportIncompleteError, match="unmodified provider image"):
+                generate(*args)
+        return
+
+    pdf_url, pdf_preserved, _, _ = service.assemble_pdf(*pdf_args)
+    zip_url, zip_preserved, _, _ = service.assemble_png_zip(*zip_args)
+    verified = source_state == "verified"
+    assert pdf_preserved == zip_preserved == verified
+    expected_raw = working if source_state == "legacy" else raw
+    pdf = storage.get(pdf_url)
+    assert expected_raw in pdf
+    assert sha256(expected_raw).hexdigest().encode() in pdf
+    with zipfile.ZipFile(BytesIO(storage.get(zip_url))) as archive:
+        [page] = json.loads(archive.read("manifest.json"))["pages"]
+        assert archive.read(page["source_file"]) == expected_raw
+        assert page["source_sha256"] == sha256(expected_raw).hexdigest()
+        assert page["source_verified"] == verified
+        disclosure = archive.read("DISCLOSURE.txt")
+        if verified:
+            assert page["sha256"] != page["source_sha256"]
+            assert b"does not verify C2PA signatures" in disclosure
+        else:
+            assert b"provenance is incomplete" in disclosure
+            text = subprocess.run(
+                ["pdftotext", "-", "-"], input=pdf, capture_output=True, check=True
+            ).stdout
+            assert b"provenance is incomplete" in b" ".join(text.split())
 
 
 def test_overlay_pdf_finishes_display_image_and_keeps_raw_attachment():

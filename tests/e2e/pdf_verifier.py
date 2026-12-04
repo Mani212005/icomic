@@ -6,9 +6,36 @@ contents (mandatory AI-generation disclosures), and embedded XMP C2PA provenance
 
 from __future__ import annotations
 
+import hashlib
+import html
+import json
 import re
 import zlib
+from collections import Counter
 from typing import Any
+
+
+def verify_pdf_source_attachments(pdf: bytes, expected_pages: int) -> None:
+    match = re.search(
+        rb"<icomic:provenanceRecords>(.*?)</icomic:provenanceRecords>", pdf, re.S
+    )
+    assert match, "PDF has no XMP provenance records"
+    records = json.loads(html.unescape(match.group(1).decode("utf-8")))
+    assert [r["page_number"] for r in records] == list(range(1, expected_pages + 1))
+    expected = Counter(record["source_sha256"] for record in records)
+    attached = Counter()
+    start = 0
+    pattern = re.compile(
+        rb"<< /Type /EmbeddedFile [^>]*?/Length (\d+) >>\r?\nstream\r?\n"
+    )
+    while match := pattern.search(pdf, start):
+        end = match.end() + int(match.group(1))
+        assert pdf[end:].startswith(b"\nendstream"), "Invalid source attachment length"
+        attached[hashlib.sha256(pdf[match.end() : end]).hexdigest()] += 1
+        start = end
+    assert expected <= attached, (
+        "PDF source attachments do not match the recorded SHA-256 hashes"
+    )
 
 
 def verify_pdf_structure(
