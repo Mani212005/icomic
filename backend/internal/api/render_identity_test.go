@@ -26,7 +26,7 @@ func TestPageStagesCarryOrderedPanelSemanticsAndNamedIdentities(t *testing.T) {
 				t.Fatal(err)
 			}
 			other := *ch
-			other.ID, other.Name, other.ReferenceImageURL = "00000000-0000-4000-8000-000000000002", "Brass bird", "https://storage.example/bird.png"
+			other.ID, other.Name, other.ReferenceImageURL = "00000000-0000-4000-8000-000000000002", "Off-screen Sol", "https://storage.example/sol.png"
 			if err := repo.CreateCharacter(nil, &other); err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +65,10 @@ func TestPageStagesCarryOrderedPanelSemanticsAndNamedIdentities(t *testing.T) {
 			if identities == nil || len(*identities) != 2 {
 				t.Fatalf("missing identities: %+v", identities)
 			}
-			if (*identities)[0].CharacterID != "00000000-0000-4000-8000-000000000002" || (*identities)[1].Name != "Nia" || !reflect.DeepEqual((*identities)[1].VisualAttributes, ch.VisualAttributes) || (*identities)[1].ReferenceImageURL != ch.ReferenceImageURL {
+			if (*identities)[0].CharacterID != other.ID || (*identities)[0].Name != other.Name ||
+				(*identities)[0].ReferenceImageURL != other.ReferenceImageURL ||
+				(*identities)[1].Name != "Nia" || !reflect.DeepEqual((*identities)[1].VisualAttributes, ch.VisualAttributes) ||
+				(*identities)[1].ReferenceImageURL != ch.ReferenceImageURL {
 				t.Fatalf("lost identity mapping: %+v", *identities)
 			}
 		})

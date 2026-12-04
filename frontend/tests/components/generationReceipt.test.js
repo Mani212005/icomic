@@ -58,6 +58,26 @@ it('returns control at once, polls the job with progress, and shows the finished
 	expect(apiClient.generateCharacterReference).toHaveBeenCalledTimes(1);
 });
 
+it('shows the quote before a deliberate generation click and makes no background submission', async () => {
+	const { apiClient, state } = slowBackend();
+	let resolveQuote;
+	const quote = new Promise((resolve) => { resolveQuote = resolve; });
+	apiClient.estimateCost = vi.fn(async (_project, stage) => {
+		if (stage === 'character_reference') return quote;
+		return { estimated_cost: 0.01, currency: 'USD', price_verified: true };
+	});
+	const view = renderEditor(apiClient);
+	await vi.waitFor(() => expect(apiClient.estimateCost).toHaveBeenCalledWith('project-1', 'character_reference', 1));
+	expect(state.posts).toEqual([]);
+	resolveQuote({ estimated_cost: 0.17, currency: 'USD', price_verified: true });
+	const regenerate = await view.findByRole('button', { name: /Regen.*\$0\.17/ });
+	expect(apiClient.generateCharacterReference).not.toHaveBeenCalled();
+	await fireEvent.click(regenerate);
+	await vi.waitFor(() => expect(apiClient.generateCharacterReference).toHaveBeenCalledTimes(1));
+	expect(apiClient.estimateCost.mock.invocationCallOrder[0]).toBeLessThan(apiClient.generateCharacterReference.mock.invocationCallOrder[0]);
+	expect(state.posts[0]).toEqual(expect.any(String));
+});
+
 it('resumes a remembered job by ID after a reload and shows the final entity without a second submission', async () => {
 	const { state, apiClient } = slowBackend();
 	const first = renderEditor(apiClient);
