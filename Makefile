@@ -4,6 +4,7 @@ OAPI_CODEGEN_VERSION := v2.6.0
 DATAMODEL_CODEGEN_VERSION := 0.89.0
 RUFF_VERSION := 0.17.3
 PYRIGHT_VERSION := 1.1.407
+OASDIFF_VERSION := v1.11.7
 PYRIGHT ?= npm exec --offline --yes --package=pyright@$(PYRIGHT_VERSION) -- pyright
 BROWSER_SENTINEL := icomic-private-build-sentinel-71f18b
 GO_BIN_DIR := $(shell go env GOBIN)
@@ -11,6 +12,7 @@ ifeq ($(GO_BIN_DIR),)
 GO_BIN_DIR := $(shell go env GOPATH)/bin
 endif
 OAPI_CODEGEN := $(GO_BIN_DIR)/oapi-codegen
+OASDIFF ?= $(GO_BIN_DIR)/oasdiff
 OPENAPI_SPEC := contracts/openapi/ai-service.yaml
 DATAMODEL_CODEGEN_ARGS := --input $(OPENAPI_SPEC) --input-file-type openapi --output-model-type pydantic_v2.BaseModel --target-python-version 3.10 --use-default --field-constraints --use-schema-description --strict-nullable --enum-field-as-literal all --disable-timestamp --formatters ruff-format ruff-check
 
@@ -66,6 +68,13 @@ lint-workflows:
 
 test-contracts:
 	uv run --with-requirements contracts/requirements.txt python3 contracts/validate_test.py
+
+.PHONY: install-oasdiff test-contract-compatibility
+install-oasdiff:
+	go install github.com/oasdiff/oasdiff@$(OASDIFF_VERSION)
+
+test-contract-compatibility:
+	UV_OFFLINE=1 uv run --with-requirements contracts/requirements.txt python3 contracts/validate_test.py --check-compatibility "$(OASDIFF)"
 
 test-migrations:
 	python3 deploy/validate_migrations_test.py
@@ -127,7 +136,7 @@ check: lint test build
 
 # Everything CI runs, in one command: `check` plus the jobs it leaves out. See docs/CI.md.
 # Not covered locally: the service-images job (docker builds) and CI-only setup steps.
-check-ci: check check-contract-models check-adapter-types check-compose test-backup-restore lint-workflows test-backend-realdb test-e2e check-browser-bundle
+check-ci: check check-contract-models test-contract-compatibility check-adapter-types check-compose test-backup-restore lint-workflows test-backend-realdb test-e2e check-browser-bundle
 
 dev:
 	docker compose -f deploy/docker-compose.yml up --build

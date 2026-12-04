@@ -44,6 +44,54 @@ func TestAIClientReturnsStructuredSafeError(t *testing.T) {
 	}
 }
 
+func TestTypedClientReadLayoutAndReadinessRoutes(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		method, path, payload string
+		invoke                func(*gen.AIServiceClient) error
+	}{
+		{"GET", "/readyz", "", func(client *gen.AIServiceClient) error {
+			return client.CheckReady(ctx)
+		}},
+		{"GET", "/internal/v1/provider-spend", `{"enabled":true}`, func(client *gen.AIServiceClient) error {
+			res, err := client.ProviderSpend(ctx)
+			if err == nil && !res.Enabled {
+				return fmt.Errorf("provider-spend response was not decoded")
+			}
+			return err
+		}},
+		{"GET", "/internal/v1/job/fixture-job/status", `{"job_id":"fixture-job","status":"running"}`, func(client *gen.AIServiceClient) error {
+			res, err := client.GetJobStatus(ctx, "fixture-job")
+			if err == nil && (res.JobID != "fixture-job" || res.Status != "running") {
+				return fmt.Errorf("job status response was not decoded: %+v", res)
+			}
+			return err
+		}},
+		{"POST", "/internal/v1/layout-lettering", `{"page_id":"fixture-page"}`, func(client *gen.AIServiceClient) error {
+			res, err := client.LayoutLettering(ctx, gen.LetteringLayoutRequest{})
+			if err == nil && res.PageID != "fixture-page" {
+				return fmt.Errorf("layout response was not decoded: %+v", res)
+			}
+			return err
+		}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != tc.method || r.URL.Path != tc.path {
+					t.Errorf("got %s %s, want %s %s", r.Method, r.URL.Path, tc.method, tc.path)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = w.Write([]byte(tc.payload))
+			}))
+			defer server.Close()
+			if err := tc.invoke(gen.NewAIServiceClient(server.URL, time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 type synchronizedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

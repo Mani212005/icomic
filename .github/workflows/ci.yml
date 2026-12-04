@@ -46,6 +46,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch pinned contract baseline
+        run: git fetch --no-tags --depth=1 origin c3ea0934597854ce94c7cdd61df8a0d9be23207e
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -60,6 +68,12 @@ jobs:
 
       - name: Validate OpenAPI spec and JSON schemas
         run: python contracts/validate_test.py
+
+      - name: Install pinned OpenAPI compatibility tool
+        run: make install-oasdiff
+
+      - name: Enforce versioned breaking changes
+        run: sh scripts/loopback_only.sh python contracts/validate_test.py --check-compatibility "$(go env GOPATH)/bin/oasdiff"
 
       - name: Lint workflows
         run: make lint-workflows

@@ -708,6 +708,24 @@ class TestMigrationsStructural(unittest.TestCase):
                 f"Table '{src_tbl}' column '{src_col}' must reference '{tgt_tbl}({tgt_col})'",
             )
 
+    def test_dispatch_states_and_artifact_identity_match_the_current_migrations(self):
+        sql = strip_sql_comments(self.all_up_sql)
+        state_checks = re.findall(
+            r"CHECK\s*\(state\s+IN\s*\(([^)]*)\)\)", sql, re.IGNORECASE
+        )
+        self.assertTrue(state_checks, "dispatch state check missing")
+        self.assertEqual(
+            set(re.findall(r"'([^']+)'", state_checks[-1])),
+            {"pending", "delivered", "cancelled"},
+        )
+        self.assertRegex(
+            sql, r"(?i)job_id\s+UUID\s+PRIMARY KEY REFERENCES generation_jobs\(id\) ON DELETE CASCADE"
+        )
+        self.assertRegex(sql, r"(?i)image_url\s+TEXT\s+PRIMARY KEY")
+        self.assertEqual(
+            self.tables["artifact_provenance"]["foreign_keys"]["project_id"], ("projects", "id")
+        )
+
     def test_stale_approval_rule_semantics(self):
         """Assert approval timestamps, updated_at timestamps, and completed_at exist for stale approval rules."""
         # Entities that track approval timestamps
