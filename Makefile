@@ -152,7 +152,7 @@ build: build-backend build-frontend
 
 check: lint test build
 
-# Everything CI runs, in one command: `check` plus the jobs it leaves out. See docs/CI.md.
+# Everything CI runs, in one command: `check` plus the jobs it leaves out.
 # Not covered locally: the service-images job (docker builds) and CI-only setup steps.
 .NOTPARALLEL: check check-ci
 check-ci: check check-contract-models test-contract-compatibility check-adapter-types check-compose test-backup-restore lint-workflows test-backend-realdb test-backend-entrypoint test-e2e check-browser-bundle test-browser

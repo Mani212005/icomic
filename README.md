@@ -5,9 +5,6 @@
   <img src="docs/assets/icomics-watercolor-poster.png" alt="Watercolor comic poster for Icomic, with an open book revealing a moonlit city" width="360">
 </p>
 <p align="center"><a href="https://icomic.vercel.app">Live demo: https://icomic.vercel.app</a></p>
-<p align="center">
-  <a href="docs/BRAND.md">Brand concepts and usage</a>
-</p>
 
 <h1 align="center">Icomic</h1>
 
@@ -48,18 +45,8 @@ Run the end-to-end comic flow against the fake adapters. This uses the local Com
 make e2e-comic
 ```
 
-To run the whole stack on your machine, see [docs/PERSONAL_RUN.md](docs/PERSONAL_RUN.md): what it needs, the spend cap, what survives a restart and how to back up.
-
-For CI checks and toolchain details, see [docs/CI.md](docs/CI.md).
-
 ## Architecture and project docs
 
-- [Running it on your machine](docs/PERSONAL_RUN.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Product specification](docs/SPEC.md)
-- [Meta adapter configuration and deferred live swap](docs/META_SWAP.md)
-- [Multipage comic flow](docs/MULTIPAGE.md)
-- [Continuous integration guide](docs/CI.md)
 - [Frontend setup and configuration](frontend/README.md)
 
 ## AI and age advisory
@@ -68,7 +55,7 @@ Comics created with Icomic may contain AI-generated text and images; generated c
 
 ## Meta generation
 
-The live Meta adapter swap is deferred; development and automated tests use fake adapters. A live swap will follow the approval and verification steps in [docs/META_SWAP.md](docs/META_SWAP.md) after credentials and credits are explicitly provisioned.
+The live Meta adapter swap is deferred; development and automated tests use fake adapters. A live swap needs credentials and credits to be explicitly provisioned first.
 
 **Status:** In development.<br>
 **Licence:** No licence file is currently present.

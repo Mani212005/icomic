@@ -39,8 +39,7 @@ class GenerationPolicy:
 # historical ledgers did not retain reasoning separately, so their maximum FULL
 # completion counts are conservative reasoning upper bounds, not measurements.
 # The failed moderation diagnostic response-2012b255... records 873 reasoning
-# tokens, 1056 completion tokens and 797 visible characters exactly. See
-# docs/GENERATION_POLICY.md for full paths, margins and the replay distinction.
+# tokens, 1056 completion tokens and 797 visible characters exactly.
 GENERATION_POLICIES = MappingProxyType(
     {
         "moderation": GenerationPolicy(256, 2048, "minimal", 1056, 873, STORY_INPUT_TOKEN_LIMIT),

@@ -1,6 +1,6 @@
 """Replay the long fixture's service calls with recorded provider usage, without network.
 
-Inventory: docs/MULTIPAGE.md and https://github.com/Mani212005/icomic/pull/36.
+Inventory: https://github.com/Mani212005/icomic/pull/36.
 Usage: data/icomic-night-d-live-run/result.md, attempt 3 (2026-11-04).
 Use the exact recorded token pairs rather than rounded dollar estimates. Analysis
 uses 500-word requests; its recorded short-request price is a replay

@@ -4,4 +4,4 @@
 
 The fixture contains only the fictional comic page: four panels, a heading and notes about the character. No PDF cover, project/run identifier, user details, or source metadata is included. It is 204,795 bytes. The full panel grid is retained so tests can prove artwork preservation rather than testing a detached text strip.
 
-Reproduction used existing artifacts only: `pdfimages -all` to extract, `pdftoppm -f 2 -l 2` to render, then Pillow grayscale conversion and resize. No live calls were made. See [cleanup thresholds and limitations](../../../../docs/PAGE_ART.md).
+Reproduction used existing artifacts only: `pdfimages -all` to extract, `pdftoppm -f 2 -l 2` to render, then Pillow grayscale conversion and resize. No live calls were made.

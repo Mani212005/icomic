@@ -1,5 +1,4 @@
 -- Initial schema migration for Icomic
--- Conforms strictly to docs/SPEC.md Section 9 and docs/ARCHITECTURE.md Section 5 & 7.
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 

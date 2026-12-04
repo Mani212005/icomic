@@ -1,5 +1,5 @@
 -- Seeds for Icomic database
--- Seed plans as defined in docs/SPEC.md Section 9 and Section 11.5
+-- Seed plans
 
 INSERT INTO plans (id, name, entitlements) VALUES
 ('free', 'Free Tier', '{"max_daily_images": 10, "max_projects": 3, "allowed_formats": ["pdf"]}'::jsonb),
@@ -10,7 +10,7 @@ SET name = EXCLUDED.name,
     entitlements = EXCLUDED.entitlements;
 
 -- Seed default development user for local development and testing
--- The dev identity is a registered account, so it is never limited to one project (docs/ACCOUNTS.md).
+-- The dev identity is a registered account, so it is never limited to one project.
 INSERT INTO users (id, email, password_hash, account_kind, plan_id, created_at, updated_at) VALUES
 ('00000000-0000-0000-0000-000000000001', 'dev@icomic.local', '$2a$10$wN9P31K9LpQn88bWq4KqreD/4aUa240GZc5R9lHjEaZ9a.Z7yN.2G', 'registered', 'pro', NOW(), NOW())
 ON CONFLICT (id) DO NOTHING;

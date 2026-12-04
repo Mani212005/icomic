@@ -84,7 +84,7 @@ DEFAULT_REASONING_RESERVE_TOKENS: int = 1024
 
 
 # ---------------------------------------------------------------------------
-# Exceptions & Error Mapping (docs/META_SWAP.md Section 4.2)
+# Exceptions & Error Mapping
 # ---------------------------------------------------------------------------
 
 

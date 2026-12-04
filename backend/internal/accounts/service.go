@@ -1,5 +1,5 @@
 // Package accounts implements guest sessions, sign-up, sign-in and sign-out on the local database.
-// It depends on no outside identity provider. See docs/ACCOUNTS.md.
+// It depends on no outside identity provider.
 package accounts
 
 import (

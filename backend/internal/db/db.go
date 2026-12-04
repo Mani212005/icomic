@@ -30,7 +30,7 @@ type Repository interface {
 	GetUserByEmail(ctx context.Context, email string) (*domain.User, error)
 	GetPlan(ctx context.Context, id string) (*domain.Plan, error)
 
-	// Accounts and sessions (docs/ACCOUNTS.md)
+	// Accounts and sessions
 	GetAccountPolicy(ctx context.Context) (domain.AccountPolicy, error)
 	CountProjects(ctx context.Context, userID string) (int, error)
 	// RegisterGuest upgrades a guest user in place, so its projects stay attached. ErrNotFound when the user is not a guest.

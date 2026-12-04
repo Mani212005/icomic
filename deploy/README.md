@@ -11,11 +11,11 @@ This directory contains container definitions, database migrations, seeds, and v
   - `000001_initial_schema.down.sql`: Fully reverses the initial schema migration in reverse dependency order.
 - `seeds.sql`: Database seed data for plans, entitlements, and default development user.
 - `migrate.sh`: Idempotent migration runner script applying migrations sequentially with tracking in `schema_migrations`.
-- `validate_migrations_test.py`: Hermetic structural test suite verifying migration pairing, reverse order, table/column presence against docs and JSON schemas, and foreign keys without requiring a live database.
+- `validate_migrations_test.py`: Hermetic structural test suite verifying migration pairing, reverse order, table/column presence, JSON schema agreement, and foreign keys without requiring a live database.
 
 ## Database Schema & Migrations
 
-The schema strictly implements the entities and constraints specified in `docs/SPEC.md` Section 9, `docs/ARCHITECTURE.md` Section 5 & 7, and `contracts/schemas/`:
+The schema strictly implements the entities and constraints specified in `contracts/schemas/`:
 
 - **Core entities**: `plans`, `users`, `projects`, `chapters`, `characters`, `panels`, `pages`, `colour_palettes` and `colour_regions` (retired, kept for data), `stage_approvals`, `generation_jobs`, `credit_ledger`, `exports`.
 - **Automatic Migration on Startup**: In `docker-compose.yml`, a dedicated `migration` container runs `deploy/migrate.sh` against PostgreSQL on startup, creating the `schema_migrations` tracking table, applying all `.up.sql` migrations in sequential order, and loading seed data before the Go backend starts.

@@ -3,7 +3,7 @@
 Validates that:
 - Migrations have paired up and down files with sequential version ordering.
 - Down migrations fully reverse up migrations in proper reverse dependency order.
-- All entities and columns defined in docs/SPEC.md Section 9 are present with correct types.
+- All entities and columns are present with correct types.
 - All generation job properties and enums match contracts/schemas/job.schema.json.
 - All credit ledger properties and enums match contracts/schemas/credit.schema.json.
 - Foreign key references, unique constraints, and indexes are defined.
@@ -431,7 +431,7 @@ class TestMigrationsStructural(unittest.TestCase):
             )
 
     def test_table_presence_against_docs(self):
-        """Assert all 13 core tables defined in docs/SPEC.md Section 9 are created."""
+        """Assert all 13 core tables are created."""
         expected_tables = {
             "plans",
             "users",
@@ -448,10 +448,10 @@ class TestMigrationsStructural(unittest.TestCase):
             "exports",
         }
         for table in expected_tables:
-            self.assertIn(table, self.tables, f"Missing table '{table}' from SPEC.md Section 9")
+            self.assertIn(table, self.tables, f"Missing table '{table}' from the schema")
 
     def test_column_presence_against_docs(self):
-        """Assert every column documented in SPEC.md Section 9 exists in the respective table."""
+        """Assert every expected column exists in the respective table."""
         spec_columns = {
             "users": [
                 "id",
@@ -588,7 +588,7 @@ class TestMigrationsStructural(unittest.TestCase):
                 self.assertIn(
                     col,
                     table_cols,
-                    f"Column '{col}' missing from table '{table}' (specified in SPEC.md Section 9)",
+                    f"Column '{col}' missing from table '{table}' (expected column)",
                 )
 
     def test_schema_against_contracts_json_schemas(self):
