@@ -78,6 +78,12 @@ jobs:
       - name: Render every Compose file and check its invariants
         run: make check-compose
 
+      - name: Provision PostgreSQL smoke test image
+        run: docker pull postgres:16-alpine
+
+      - name: Verify backup and restore with disposable volumes
+        run: make test-backup-restore
+
   contract-models:
     name: OpenAPI Generated Model Drift Check
     runs-on: ubuntu-latest

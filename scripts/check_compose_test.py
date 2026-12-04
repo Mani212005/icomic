@@ -5,7 +5,15 @@ from __future__ import annotations
 import copy
 import unittest
 
-from check_compose import check_base, check_e2e_overlay, check_prod_overlay
+from check_compose import (
+    FAKE_ADAPTERS,
+    QUOTA_OVERRIDE,
+    check_base,
+    check_e2e_overlay,
+    check_prod_overlay,
+    check_profile,
+    check_quota_defaults,
+)
 
 GOOD = {
     "volumes": {"ai_data": {}},
@@ -40,6 +48,46 @@ def mutated(change) -> dict:
 
 
 class TestComposeInvariants(unittest.TestCase):
+    def test_persistent_quota_defaults_are_independent_of_disposable_overrides(self):
+        migration = (
+            "ALTER TABLE generation_policy ALTER COLUMN max_daily_images SET DEFAULT 80;\n"
+            "ALTER TABLE generation_policy ALTER COLUMN max_monthly_images SET DEFAULT 800;\n"
+        )
+        self.assertEqual(check_quota_defaults(migration), [])
+        self.assertIn("daily", check_quota_defaults(migration.replace("80;", "100;"))[0])
+        self.assertIn("monthly", check_quota_defaults(migration.replace("800;", "1000;"))[0])
+
+    def test_profile_rejects_quota_provider_and_proxy_drift(self):
+        config = copy.deepcopy(GOOD)
+        services = config["services"]
+        config["volumes"].update(db={}, redis={})
+        for name, volume, target in (
+            ("postgres", "db", "/var/lib/postgresql/data"),
+            ("redis", "redis", "/data"),
+        ):
+            services[name] = {
+                "volumes": [{"type": "volume", "source": volume, "target": target}],
+            }
+        services["frontend"] = {"environment": {"PUBLIC_API_URL": "https://api.example.invalid"}}
+        backend = services["backend"]["environment"]
+        backend.update(
+            PYTHON_AI_URL="http://ai:8000",
+            CORS_ALLOWED_ORIGIN="https://app.example.invalid",
+        )
+        ai = services["ai"]["environment"]
+        ai.update({f"ADAPTER_{adapter}": "fake" for adapter in FAKE_ADAPTERS})
+        ai.update(ICOMIC_E2E_LIVE="0", META_API_KEY="")
+        self.assertEqual(check_profile(config, isolated=False), [])
+        backend.update(QUOTA_OVERRIDE)
+        self.assertEqual(check_profile(config, isolated=True), [])
+        self.assertIn("100/1000", check_profile(config, isolated=False)[0])
+        backend["CORS_ALLOWED_ORIGIN"] = "https://app.another.invalid"
+        ai["ADAPTER_IMAGE"] = "meta"
+        services["backend"]["deploy"] = {"replicas": 2}
+        issues = check_profile(config, isolated=True)
+        for expected in ("paid providers", "one replica", "same-site"):
+            self.assertTrue(any(expected in issue for issue in issues), issues)
+
     def test_good_configuration_passes(self):
         self.assertEqual(check_base(GOOD), [])
 

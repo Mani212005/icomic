@@ -55,6 +55,10 @@ check-compose:
 	python3 scripts/check_compose_test.py
 	python3 scripts/check_compose.py
 
+.PHONY: test-backup-restore
+test-backup-restore:
+	python3 scripts/backup_restore_smoke.py
+
 # Needs PyYAML (contracts/requirements.txt). CI job: contracts.
 lint-workflows:
 	python3 scripts/check_workflows_test.py
@@ -123,7 +127,7 @@ check: lint test build
 
 # Everything CI runs, in one command: `check` plus the jobs it leaves out. See docs/CI.md.
 # Not covered locally: the service-images job (docker builds) and CI-only setup steps.
-check-ci: check check-contract-models check-adapter-types check-compose lint-workflows test-backend-realdb test-e2e check-browser-bundle
+check-ci: check check-contract-models check-adapter-types check-compose test-backup-restore lint-workflows test-backend-realdb test-e2e check-browser-bundle
 
 dev:
 	docker compose -f deploy/docker-compose.yml up --build

@@ -2,7 +2,9 @@
 
 import importlib.util
 import json
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -20,6 +22,92 @@ spec.loader.exec_module(runner)
 def stub_managed_stack(monkeypatch):
     monkeypatch.setattr(runner, "warn_stale_e2e_projects", lambda project: [])
     monkeypatch.setattr(runner, "teardown_managed_stack", lambda project: None)
+
+
+def test_managed_stack_commands_are_scoped_and_attach_never_runs_compose(monkeypatch, tmp_path):
+    commands = []
+
+    def record(command, **kwargs):
+        commands.append((command, kwargs))
+        if command[-3:] == ["port", "backend", "8080"]:
+            return SimpleNamespace(stdout="127.0.0.1:31234\n")
+        if command[-3:] == ["port", "ai", "8000"]:
+            return SimpleNamespace(stdout="127.0.0.1:32345\n")
+        return SimpleNamespace(stdout="")
+
+    def flow(guard, artifact_dir, *, resume_user_id=None, **kwargs):
+        guard.user_id = resume_user_id or runner.provision_run_user()
+        return 0, "synthetic-project"
+
+    monkeypatch.setattr(runner.subprocess, "run", record)
+    monkeypatch.setattr(runner, "warn_stale_e2e_projects", lambda project: [])
+    monkeypatch.setattr(
+        runner, "teardown_managed_stack", partial(runner.teardown_managed_stack, run=record)
+    )
+    monkeypatch.setattr(runner, "wait_for_api", lambda: None)
+    monkeypatch.setattr(runner, "run_flow", flow)
+    monkeypatch.setattr(runner, "API_URL", runner.API_URL)
+    monkeypatch.setattr(runner, "STORAGE_URL", runner.STORAGE_URL)
+    assert runner.main(["--artifact-dir", str(tmp_path / "new")]) == 0
+
+    report = json.loads((tmp_path / "new/cost-report.json").read_text())
+    project = f"icomic-e2e-{report['run_id']}"
+    prefix = [
+        "docker",
+        "compose",
+        "-f",
+        "deploy/docker-compose.yml",
+        "-f",
+        "deploy/docker-compose.e2e.yml",
+        "-p",
+        project,
+    ]
+    assert all(command[: len(prefix)] == prefix for command, _ in commands)
+    assert [command[len(prefix)] for command, _ in commands] == [
+        "up",
+        "port",
+        "port",
+        "exec",
+        "down",
+    ]
+    assert commands[0][0][len(prefix) :] == [
+        "up",
+        "-d",
+        "--build",
+        "postgres",
+        "redis",
+        "ai",
+        "backend",
+    ]
+    assert f"e2e_user_id={report['user_id']}" in commands[3][0]
+    sql = commands[3][1]["input"].upper()
+    assert "INSERT INTO USERS" in sql and "INSERT INTO CREDIT_LEDGER" in sql
+    assert not any(word in sql for word in ("UPDATE", "DELETE", "TRUNCATE", "ON CONFLICT"))
+    assert commands[-1][0][-2:] == ["down", "-v"]
+
+    commands.clear()
+    monkeypatch.setenv("ICOMIC_E2E_API_URL", "http://127.0.0.1:32346")
+    source = tmp_path / "script.txt"
+    source.write_text("A synthetic script.")
+    assert (
+        runner.main(
+            [
+                "--attach-existing-stack",
+                "--resume-project-id",
+                "synthetic-project",
+                "--resume-user-id",
+                report["user_id"],
+                "--script-file",
+                str(source),
+                "--artifact-dir",
+                str(tmp_path / "attach"),
+            ]
+        )
+        == 0
+    )
+    assert commands == []
+    attach = json.loads((tmp_path / "attach/cost-report.json").read_text())
+    assert attach["quota_policy"] == {"scope": "external_services", "limits": "unchanged"}
 
 
 @pytest.mark.parametrize("startup_failure", [False, True])
