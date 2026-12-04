@@ -37,15 +37,8 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Run Hermetic Guard Unit Tests
-        run: |
-          python scripts/check_hermetic_test.py
-          python scripts/check_readme_test.py
-          python scripts/check_generated_test.py
-          python scripts/check_compose_test.py
-
-      - name: Run Hermetic Guard Repository Verification
-        run: python scripts/check_hermetic.py
+      - name: Run Hermetic Guard
+        run: make guard-hermetic
 
   contracts:
     name: Contracts & Schemas Validation
@@ -241,10 +234,19 @@ jobs:
       - name: Install PDF verification tools
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
+      - name: Set up Node.js for Pyright
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install pinned Pyright
+        run: make install-pyright
+
+      - name: Type check adapter ports
+        run: make check-adapter-types
+
       - name: Run Hermetic Unit & Contract Tests
-        run: |
-          cd ai
-          uv run --frozen pytest -v
+        run: sh scripts/loopback_only.sh make test-ai
 
   frontend:
     name: Svelte Frontend Checks & Tests
@@ -274,10 +276,8 @@ jobs:
           cd frontend
           npm test
 
-      - name: Build Application
-        run: |
-          cd frontend
-          npm run build
+      - name: Build Application and Check Private Configuration
+        run: make check-browser-bundle
 
   e2e:
     name: End-to-End API Integration Suite
@@ -311,8 +311,12 @@ jobs:
       - name: Install PDF verification tools
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
+      - name: Provision cached Go dependencies
+        working-directory: backend
+        run: go mod download
+
       - name: Run End-to-End Suite
-        run: make test-e2e
+        run: sh scripts/loopback_only.sh make test-e2e
 
   ci-success:
     name: CI Success

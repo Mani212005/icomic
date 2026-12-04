@@ -1,10 +1,16 @@
 """Unit tests for port adapters (hermetic, no network, deterministic)."""
 
+import json
+import socket
 from datetime import timedelta, timezone
+from functools import partial
+from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.adapters import factory
 from app.adapters.clock.fake import FakeClockAdapter
 from app.adapters.clock.port import ClockPort
 from app.adapters.clock.system import SystemClockAdapter
@@ -273,6 +279,52 @@ def test_adapter_factory_defaults_to_fakes(monkeypatch):
     assert isinstance(adapters.storage, FakeStorageAdapter)
     assert isinstance(adapters.queue, FakeQueueAdapter)
     assert isinstance(adapters.clock, FakeClockAdapter)
+
+
+def test_factory_provider_adapters_use_injected_transport(monkeypatch):
+    def reject_socket(*args, **kwargs):
+        pytest.fail("Adapter fixture attempted real networking")
+
+    monkeypatch.setattr(socket.socket, "connect", reject_socket)
+    monkeypatch.setattr(socket.socket, "connect_ex", reject_socket)
+    monkeypatch.setattr(socket, "getaddrinfo", reject_socket)
+    monkeypatch.setenv("META_" + "API_KEY", "hermetic-factory-key")
+
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures/meta"
+    requests = []
+
+    def transport_for(filename):
+        payload = json.loads((fixtures / filename).read_text())
+
+        def respond(request):
+            assert request.url.host == "factory.invalid"
+            assert request.headers["authorization"] == "Bearer hermetic-factory-key"
+            requests.append(request.url.path)
+            return httpx.Response(200, json=payload)
+
+        return httpx.MockTransport(respond)
+
+    for name, implementation, filename in [
+        ("LANGUAGE", MetaLanguageAdapter, "chat_completion.json"),
+        ("VISION", MetaVisionAdapter, "vision_review.json"),
+        ("IMAGE", MetaImageAdapter, "responses_image.json"),
+    ]:
+        monkeypatch.setenv(f"ADAPTER_{name}", "meta")
+        monkeypatch.setattr(
+            factory,
+            implementation.__name__,
+            partial(
+                implementation,
+                base_url="https://factory.invalid/v1",
+                transport=transport_for(filename),
+            ),
+        )
+
+    adapters = build_adapters_from_env()
+    assert adapters.language.complete("", [Message(role="user", content="Hello")])
+    assert adapters.vision.review("", b"\x89PNG\r\n\x1a\nfixture", "Review")
+    assert adapters.image.generate("Paint", [], "synthetic-hash", "comic").image_bytes
+    assert requests == ["/v1/chat/completions", "/v1/chat/completions", "/v1/responses"]
 
 
 def test_adapter_factory_invalid_selections():

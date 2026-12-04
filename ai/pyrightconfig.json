@@ -1,0 +1,16 @@
+{
+  "include": ["app/adapters", "tests/types/adapter_ports.py"],
+  "strict": [
+    "app/adapters/clock/port.py",
+    "app/adapters/image/port.py",
+    "app/adapters/media_fetch/port.py",
+    "app/adapters/queue/port.py",
+    "app/adapters/storage/port.py",
+    "tests/types/adapter_ports.py"
+  ],
+  "pythonVersion": "3.10",
+  "typeCheckingMode": "off",
+  "reportIncompatibleMethodOverride": "error",
+  "venvPath": ".",
+  "venv": ".venv"
+}

@@ -284,11 +284,7 @@ def go_api_server(
     env["KILL_SWITCH"] = "false"
     env["LETTERING_OVERLAY_ENABLED"] = "true" if getattr(request, "param", False) else "false"
 
-    # Wire real PostgreSQL if TEST_DATABASE_URL is provided, otherwise default to in-memory fake
-    if "TEST_DATABASE_URL" in os.environ and os.environ["TEST_DATABASE_URL"]:
-        env["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
-    else:
-        env.pop("DATABASE_URL", None)
+    env.pop("DATABASE_URL", None)
 
     go_log_file = (temp_test_dir / "go-server.log").open("w+")
     proc = subprocess.Popen(

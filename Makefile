@@ -3,6 +3,9 @@
 OAPI_CODEGEN_VERSION := v2.6.0
 DATAMODEL_CODEGEN_VERSION := 0.89.0
 RUFF_VERSION := 0.17.3
+PYRIGHT_VERSION := 1.1.407
+PYRIGHT ?= npm exec --offline --yes --package=pyright@$(PYRIGHT_VERSION) -- pyright
+BROWSER_SENTINEL := icomic-private-build-sentinel-71f18b
 GO_BIN_DIR := $(shell go env GOBIN)
 ifeq ($(GO_BIN_DIR),)
 GO_BIN_DIR := $(shell go env GOPATH)/bin
@@ -19,6 +22,19 @@ guard-hermetic:
 	python3 scripts/check_hermetic.py
 	python3 scripts/check_generated_test.py
 	python3 scripts/check_compose_test.py
+
+.PHONY: install-pyright check-adapter-types check-browser-bundle
+install-pyright:
+	npm exec --yes --package=pyright@$(PYRIGHT_VERSION) -- pyright --version
+
+check-adapter-types:
+	$(PYRIGHT) --project ai/pyrightconfig.json
+
+check-browser-bundle:
+	META_API_KEY=$(BROWSER_SENTINEL) DATABASE_URL=$(BROWSER_SENTINEL) REDIS_URL=$(BROWSER_SENTINEL) \
+	  MEDIA_SIGNING_SECRET=$(BROWSER_SENTINEL) PROVIDER_SPEND_CAP_USD=$(BROWSER_SENTINEL) \
+	  $(MAKE) build-frontend
+	python3 scripts/check_hermetic.py --browser-bundle frontend/build --sentinel $(BROWSER_SENTINEL)
 
 install-contract-codegen:
 	go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION)
@@ -107,7 +123,7 @@ check: lint test build
 
 # Everything CI runs, in one command: `check` plus the jobs it leaves out. See docs/CI.md.
 # Not covered locally: the service-images job (docker builds) and CI-only setup steps.
-check-ci: check check-contract-models check-compose lint-workflows test-backend-realdb test-e2e
+check-ci: check check-contract-models check-adapter-types check-compose lint-workflows test-backend-realdb test-e2e check-browser-bundle
 
 dev:
 	docker compose -f deploy/docker-compose.yml up --build
