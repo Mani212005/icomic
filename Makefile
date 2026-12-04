@@ -5,6 +5,7 @@ DATAMODEL_CODEGEN_VERSION := 0.89.0
 RUFF_VERSION := 0.17.3
 PYRIGHT_VERSION := 1.1.407
 OASDIFF_VERSION := v1.11.7
+ACTIONLINT_VERSION := v1.7.10
 PYRIGHT ?= npm exec --offline --yes --package=pyright@$(PYRIGHT_VERSION) -- pyright
 BROWSER_SENTINEL := icomic-private-build-sentinel-71f18b
 GO_BIN_DIR := $(shell go env GOBIN)
@@ -13,6 +14,7 @@ GO_BIN_DIR := $(shell go env GOPATH)/bin
 endif
 OAPI_CODEGEN := $(GO_BIN_DIR)/oapi-codegen
 OASDIFF ?= $(GO_BIN_DIR)/oasdiff
+ACTIONLINT ?= $(GO_BIN_DIR)/actionlint
 OPENAPI_SPEC := contracts/openapi/ai-service.yaml
 DATAMODEL_CODEGEN_ARGS := --input $(OPENAPI_SPEC) --input-file-type openapi --output-model-type pydantic_v2.BaseModel --target-python-version 3.10 --use-default --field-constraints --use-schema-description --strict-nullable --enum-field-as-literal all --disable-timestamp --formatters ruff-format ruff-check
 
@@ -62,9 +64,14 @@ test-backup-restore:
 	python3 scripts/backup_restore_smoke.py
 
 # Needs PyYAML (contracts/requirements.txt). CI job: contracts.
+.PHONY: install-actionlint
+install-actionlint:
+	go install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
+
 lint-workflows:
 	python3 scripts/check_workflows_test.py
 	python3 scripts/check_workflows.py
+	$(ACTIONLINT)
 
 test-contracts:
 	uv run --with-requirements contracts/requirements.txt python3 contracts/validate_test.py
@@ -134,6 +141,10 @@ lint: lint-backend lint-ai lint-frontend test-contracts test-migrations
 build-backend:
 	( cd backend && go build -v ./... )
 
+.PHONY: test-backend-entrypoint
+test-backend-entrypoint:
+	python3 scripts/check_backend_container.py --launch-only
+
 build-frontend:
 	( cd frontend && npm run build )
 
@@ -144,7 +155,7 @@ check: lint test build
 # Everything CI runs, in one command: `check` plus the jobs it leaves out. See docs/CI.md.
 # Not covered locally: the service-images job (docker builds) and CI-only setup steps.
 .NOTPARALLEL: check check-ci
-check-ci: check check-contract-models test-contract-compatibility check-adapter-types check-compose test-backup-restore lint-workflows test-backend-realdb test-e2e check-browser-bundle test-browser
+check-ci: check check-contract-models test-contract-compatibility check-adapter-types check-compose test-backup-restore lint-workflows test-backend-realdb test-backend-entrypoint test-e2e check-browser-bundle test-browser
 
 dev:
 	docker compose -f deploy/docker-compose.yml up --build

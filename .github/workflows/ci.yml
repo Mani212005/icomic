@@ -76,7 +76,7 @@ jobs:
         run: sh scripts/loopback_only.sh python contracts/validate_test.py --check-compatibility "$(go env GOPATH)/bin/oasdiff"
 
       - name: Lint workflows
-        run: make lint-workflows
+        run: make install-actionlint lint-workflows
 
   compose:
     name: Compose Config & Personal-Run Invariants
@@ -107,7 +107,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: backend/go.mod
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -160,7 +160,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: backend/go.mod
           cache: true
           cache-dependency-path: backend/go.sum
 
@@ -178,7 +178,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: backend/go.mod
           cache: true
           cache-dependency-path: backend/go.sum
 
@@ -214,14 +214,13 @@ jobs:
           uv sync --locked
 
       - name: Run Hermetic Unit & Contract Tests
-        run: |
-          cd backend
-          go test -v -race ./...
+        run: sh scripts/loopback_only.sh make test-backend
 
       - name: Build Go Backend
-        run: |
-          cd backend
-          go build -v ./...
+        run: make build-backend
+
+      - name: Launch the Go server package against a loopback fake
+        run: sh scripts/loopback_only.sh make test-backend-entrypoint
 
   ai-service:
     name: Python AI Service Checks & Tests
@@ -284,7 +283,7 @@ jobs:
       - name: Install dependencies
         run: |
           cd frontend
-          npm ci
+          npm ci --engine-strict
 
       - name: Lint & Type Check (svelte-check)
         run: |
@@ -315,7 +314,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: backend/go.mod
           cache: true
           cache-dependency-path: backend/go.sum
 
