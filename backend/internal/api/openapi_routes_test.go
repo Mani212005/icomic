@@ -26,7 +26,8 @@ func routedByMux(handler http.Handler, method, path string) bool {
 
 // TestOpenAPIRoutesAreRouted checks the routes listed in the manifest named by
 // ICOMIC_ROUTE_MANIFEST (written by contracts/validate_test.py from the OpenAPI
-// documents) against the real router, without any handler running.
+// documents) against the real router. Handlers run against in-memory services
+// and only routing is asserted, not handler responses.
 func TestOpenAPIRoutesAreRouted(t *testing.T) {
 	file := os.Getenv("ICOMIC_ROUTE_MANIFEST")
 	if file == "" {
