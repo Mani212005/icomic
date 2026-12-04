@@ -3,8 +3,10 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -107,6 +109,9 @@ func TestGeneratePaintedPage_VariantsAndGates(t *testing.T) {
 	var lastDraftURL *string
 	var lastVariant gen.GeneratePaintedPageRequestVariant
 	fake.GeneratePaintedPageFunc = func(ctx context.Context, req gen.GeneratePaintedPageRequest) (*gen.GeneratePaintedPageResponse, error) {
+		if want := fmt.Sprintf("%x", sha256.Sum256([]byte("owner"))); req.HashedUserID != want {
+			t.Errorf("provider request user attribution: got %q, want SHA-256 digest", req.HashedUserID)
+		}
 		lastDraftURL = req.DraftImageURL
 		lastVariant = req.Variant
 		variantStr := string(req.Variant)

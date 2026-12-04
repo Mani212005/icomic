@@ -13,7 +13,7 @@ from app.adapters.meta_http import (
     MetaTransientError,
     MetaUnknownOutcomeError,
 )
-from app.provider_costs import ProviderCostLedger
+from app.provider_costs import ProviderCostLedger, provider_operation
 from app.provider_diagnostics import MAX_BODY_BYTES, ProviderDiagnostics
 
 
@@ -26,6 +26,7 @@ def test_failed_raw_bodies_are_complete_redacted_and_header_free(tmp_path, statu
         },
         "api_key": "arbitrary-body-credential",
         "body_tail": "retained",
+        "preview": "synthetic provider story excerpt",
     }
     raw = (
         json.dumps(content).encode()
@@ -49,11 +50,15 @@ def test_failed_raw_bodies_are_complete_redacted_and_header_free(tmp_path, statu
             )
         ),
     )
-    with pytest.raises(MetaAPIError):
-        client.post(
-            "/chat/completions",
-            {"messages": [{"role": "user", "content": "private-request-never-store"}]},
-        )
+    token = provider_operation.set(("analyze-script", "fixture-job"))
+    try:
+        with pytest.raises(MetaAPIError):
+            client.post(
+                "/chat/completions",
+                {"messages": [{"role": "user", "content": "private-request-never-store"}]},
+            )
+    finally:
+        provider_operation.reset(token)
     files = list((tmp_path / "evidence").glob("*.json"))
     assert len(files) == 1
     text = files[0].read_text()
@@ -66,11 +71,15 @@ def test_failed_raw_bodies_are_complete_redacted_and_header_free(tmp_path, statu
         "private-request-never-store",
     ]:
         assert forbidden not in text
-    body = json.loads(text)["body"]
+    record = json.loads(text)
+    assert record["job_id"] == "fixture-job"
+    assert record["operation"] == "analyze-script"
+    body = record["body"]
     assert "x" * 500 in body and "retained" in body
+    assert "synthetic provider story excerpt" in body
     assert stat.S_IMODE(files[0].stat().st_mode) == 0o600
     assert files[0].stat().st_uid == files[0].parent.stat().st_uid
-    assert not json.loads(text)["body_truncated"]
+    assert not record["body_truncated"]
 
 
 def test_redaction_precedes_utf8_safe_body_cap(tmp_path):
