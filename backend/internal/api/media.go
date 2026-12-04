@@ -27,7 +27,7 @@ import (
 	"icomic/backend/internal/db"
 )
 
-// Media links (SPEC 10 and 11, ARCHITECTURE A2): stored artifacts are never public. Every JSON response
+// Media links: stored artifacts are never public. Every JSON response
 // that carries an internal storage URL is rewritten to a short-lived link scoped to the caller and one
 // storage key. GET /media accepts that link or an authenticated owner, and in both cases re-checks that
 // the key belongs to the caller, so a leaked or guessed link never opens another user's artifact.
@@ -294,7 +294,7 @@ func setMediaHeaders(w http.ResponseWriter, contentType string) {
 	}
 }
 
-// ServeMedia handles GET /media/{path...}: owner-authorized serving of stored artifacts (SPEC 10, 11).
+// ServeMedia handles GET /media/{path...}: owner-authorized serving of stored artifacts.
 func (s *Server) ServeMedia(w http.ResponseWriter, r *http.Request) {
 	subPath := strings.TrimPrefix(r.URL.Path, "/media")
 	subPath = strings.TrimPrefix(subPath, "/")

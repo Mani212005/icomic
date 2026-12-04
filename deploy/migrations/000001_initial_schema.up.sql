@@ -2,7 +2,7 @@
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- Plans table: account tiers and entitlements for paywall extension (SPEC 9, 11.5)
+-- Plans table: account tiers and entitlements for paywall extension
 CREATE TABLE IF NOT EXISTS plans (
     id VARCHAR(64) PRIMARY KEY,
     name VARCHAR(64) NOT NULL,
@@ -10,13 +10,13 @@ CREATE TABLE IF NOT EXISTS plans (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Seed default plans (SPEC 9, 11.5)
+-- Seed default plans
 INSERT INTO plans (id, name, entitlements) VALUES
 ('free', 'Free Tier', '{"max_daily_images": 10, "max_projects": 3}'::jsonb),
 ('pro', 'Pro Creator', '{"max_daily_images": 200, "max_projects": 50}'::jsonb)
 ON CONFLICT (id) DO NOTHING;
 
--- Users table: creator accounts (SPEC 9, 11.5)
+-- Users table: creator accounts
 -- Owner decisions 2026-11-02:
 -- 1. No geo-blocking or region restrictions (users are global): country/region columns removed.
 -- 2. 18+ age gate is deferred (warning to be added later): date_of_birth is nullable with no enforced age logic.
@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE INDEX IF NOT EXISTS idx_users_plan_id ON users(plan_id);
 
--- Projects table: comic book projects (SPEC 9)
+-- Projects table: comic book projects
 CREATE TABLE IF NOT EXISTS projects (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE INDEX IF NOT EXISTS idx_projects_user_id ON projects(user_id);
 CREATE INDEX IF NOT EXISTS idx_projects_status ON projects(status);
 
--- Chapters table: chapter divisions of the project script (SPEC 9)
+-- Chapters table: chapter divisions of the project script
 CREATE TABLE IF NOT EXISTS chapters (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS chapters (
 
 CREATE INDEX IF NOT EXISTS idx_chapters_project_id ON chapters(project_id);
 
--- Generation jobs table: asynchronous AI generation tasks (SPEC 9, ARCHITECTURE 5.2, contracts/schemas/job.schema.json)
+-- Generation jobs table: asynchronous AI generation tasks (contracts/schemas/job.schema.json)
 -- Precedes characters and pages due to foreign key references.
 CREATE TABLE IF NOT EXISTS generation_jobs (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -112,7 +112,7 @@ CREATE INDEX IF NOT EXISTS idx_generation_jobs_stage ON generation_jobs(stage);
 CREATE INDEX IF NOT EXISTS idx_generation_jobs_project_stage_status ON generation_jobs(project_id, stage, status);
 CREATE INDEX IF NOT EXISTS idx_generation_jobs_idempotency ON generation_jobs(idempotency_key);
 
--- Characters table: character definitions and approved reference images (SPEC 9, 3.2)
+-- Characters table: character definitions and approved reference images
 -- approved_at semantics: only counts if approved_at > latest job completed_at and approved_at > updated_at (stale-approval rule).
 CREATE TABLE IF NOT EXISTS characters (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -131,7 +131,7 @@ CREATE INDEX IF NOT EXISTS idx_characters_project_id ON characters(project_id);
 CREATE INDEX IF NOT EXISTS idx_characters_ref_image_job_id ON characters(reference_image_job_id);
 CREATE INDEX IF NOT EXISTS idx_characters_approved_at ON characters(approved_at);
 
--- Panels table: scene descriptions and dialogue per chapter (SPEC 9, 3.5)
+-- Panels table: scene descriptions and dialogue per chapter
 CREATE TABLE IF NOT EXISTS panels (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     chapter_id UUID NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS panels (
 
 CREATE INDEX IF NOT EXISTS idx_panels_chapter_id ON panels(chapter_id);
 
--- Pages table: panel allocations, draft sketches, and line art (SPEC 9, 3.5.1, 3.6, 3.7)
+-- Pages table: panel allocations, draft sketches, and line art
 -- approved_at semantics: draft_approved_at and line_art_approved_at only count if newer than latest job completed_at and page updated_at.
 CREATE TABLE IF NOT EXISTS pages (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -170,7 +170,7 @@ CREATE INDEX IF NOT EXISTS idx_pages_chapter_id ON pages(chapter_id);
 CREATE INDEX IF NOT EXISTS idx_pages_draft_image_job_id ON pages(draft_image_job_id);
 CREATE INDEX IF NOT EXISTS idx_pages_line_art_image_job_id ON pages(line_art_image_job_id);
 
--- Colour palettes table: AI-suggested or user-modified palettes per page (SPEC 9, 3.8.1)
+-- Colour palettes table: AI-suggested or user-modified palettes per page
 CREATE TABLE IF NOT EXISTS colour_palettes (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     page_id UUID NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -184,7 +184,7 @@ CREATE TABLE IF NOT EXISTS colour_palettes (
 CREATE INDEX IF NOT EXISTS idx_colour_palettes_page_id ON colour_palettes(page_id);
 CREATE INDEX IF NOT EXISTS idx_colour_palettes_suggestion_job_id ON colour_palettes(suggestion_job_id);
 
--- Colour regions table: deterministic client-side fills applied to page line art (SPEC 9, 3.8.3)
+-- Colour regions table: deterministic client-side fills applied to page line art
 CREATE TABLE IF NOT EXISTS colour_regions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     page_id UUID NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -196,7 +196,7 @@ CREATE TABLE IF NOT EXISTS colour_regions (
 
 CREATE INDEX IF NOT EXISTS idx_colour_regions_page_id ON colour_regions(page_id);
 
--- Stage approvals table: explicit user sign-offs gating pipeline stages (SPEC 9, ARCHITECTURE 5.3)
+-- Stage approvals table: explicit user sign-offs gating pipeline stages
 CREATE TABLE IF NOT EXISTS stage_approvals (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -217,7 +217,7 @@ CREATE INDEX IF NOT EXISTS idx_stage_approvals_project_id ON stage_approvals(pro
 CREATE INDEX IF NOT EXISTS idx_stage_approvals_entity ON stage_approvals(entity_type, entity_id, approved_at DESC);
 CREATE INDEX IF NOT EXISTS idx_stage_approvals_approved_by ON stage_approvals(approved_by_user_id);
 
--- Credit ledger table: transactional audit log of credit debits, refunds, and adjustments (SPEC 9, ARCHITECTURE 5.1, contracts/schemas/credit.schema.json)
+-- Credit ledger table: transactional audit log of credit debits, refunds, and adjustments (contracts/schemas/credit.schema.json)
 CREATE TABLE IF NOT EXISTS credit_ledger (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -234,7 +234,7 @@ CREATE INDEX IF NOT EXISTS idx_credit_ledger_project_id ON credit_ledger(project
 CREATE INDEX IF NOT EXISTS idx_credit_ledger_job_id ON credit_ledger(generation_job_id);
 CREATE INDEX IF NOT EXISTS idx_credit_ledger_created_at ON credit_ledger(created_at DESC);
 
--- Exports table: assembled comic book outputs (SPEC 9, 3.10, 11.4)
+-- Exports table: assembled comic book outputs
 -- Provenance metadata preserved flag must be true before marking export complete.
 CREATE TABLE IF NOT EXISTS exports (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),

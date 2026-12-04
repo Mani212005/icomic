@@ -13,7 +13,7 @@ import (
 
 // Structural panel edits (add, move, reorder, delete) plan over a chapter's pages as stored and apply the result
 // as one unit: the allocation of every affected page, the staling of their approvals, the touch of their panels
-// and the renumbering of pages and panels all commit together or not at all (SPEC 3.5.1, 3.6). Panel numbers
+// and the renumbering of pages and panels all commit together or not at all. Panel numbers
 // follow reading order, page by page, so they stay unique and in order after every edit.
 
 type layoutPlanner func(pages []*domain.Page, chapterPanels map[string]bool) (*domain.PanelLayoutEdit, error)

@@ -8,7 +8,7 @@ import (
 	"icomic/backend/internal/domain"
 )
 
-// corsMiddleware adds CORS headers with configurable allowed origin (SPEC 12, ARCHITECTURE 2).
+// corsMiddleware adds CORS headers with configurable allowed origin.
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		allowedOrigin := s.AllowedOrigin

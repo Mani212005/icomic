@@ -14,7 +14,7 @@ import (
 
 // Structural panel edits: add, move or reorder, and delete. Each is chapter-scoped and one repository
 // transaction (db.AddPanel, MovePanel, DeletePanel), which stales the approvals of every page it changes, so
-// art made from the old allocation cannot be approved as current (SPEC 3.5.1, 3.6).
+// art made from the old allocation cannot be approved as current.
 
 // ownedChapter loads a chapter the caller owns, answering the error itself when it cannot.
 func (s *Server) ownedChapter(w http.ResponseWriter, r *http.Request) (*domain.Chapter, *domain.Project, bool) {

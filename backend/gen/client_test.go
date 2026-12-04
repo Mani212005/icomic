@@ -259,7 +259,7 @@ func TestFakeAIServiceClientHermetic(t *testing.T) {
 }
 
 // TestAIServiceClientBoundaryRealPython starts the real Python FastAPI service on deterministic
-// fake adapters and exercises all 10 endpoints of contracts/openapi/ai-service.yaml (SPEC 8.1, ARCHITECTURE 6.3).
+// fake adapters and exercises all 10 endpoints of contracts/openapi/ai-service.yaml.
 func TestAIServiceClientBoundaryRealPython(t *testing.T) {
 	aiDir := findAIDir(t)
 	uvPath, uvErr := exec.LookPath("uv")

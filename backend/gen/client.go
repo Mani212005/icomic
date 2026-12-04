@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// AIService defines the interface for communicating with the AI service (SPEC 8, ARCHITECTURE 4.4).
+// AIService defines the interface for communicating with the AI service.
 type AIService interface {
 	LayoutLettering(ctx context.Context, req LetteringLayoutRequest) (*LetteringLayout, error)
 	AnalyzeScript(ctx context.Context, req AnalyzeScriptRequest) (*AnalyzeScriptResponse, error)

@@ -17,9 +17,9 @@ var (
 )
 
 const (
-	// Flat per-image attempt cost for Meta muse-image-1.0 (SPEC 5.2).
+	// Flat per-image attempt cost for Meta muse-image-1.0.
 	ImageUnitPrice = 0.01
-	// Estimated token cost of the retired colour palette suggestion (SPEC 5.2). It only sizes the
+	// Estimated token cost of the retired colour palette suggestion. It only sizes the
 	// refund of a colour job started before the Ink route was removed.
 	ColourSuggestionUnitPrice = 0.005
 )
@@ -40,7 +40,7 @@ type RefundRequest struct {
 	Amount          float64
 }
 
-// CreditService defines the interface for credit ledger management (SPEC 5, ARCHITECTURE 5.1).
+// CreditService defines the interface for credit ledger management.
 type CreditService interface {
 	GetBalance(ctx context.Context, userID string) (float64, error)
 	Debit(ctx context.Context, req DebitRequest) (*domain.CreditLedger, error)
@@ -69,7 +69,7 @@ func NewInMemoryCreditService(initialBalances map[string]float64) *InMemoryCredi
 	}
 }
 
-// SetKillSwitchProvider connects a KillSwitchProvider to auto-trip when platform-wide spend hits threshold (SPEC 5.5).
+// SetKillSwitchProvider connects a KillSwitchProvider to auto-trip when platform-wide spend hits threshold.
 func (s *InMemoryCreditService) SetKillSwitchProvider(provider domain.KillSwitchProvider) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,7 +119,7 @@ func (s *InMemoryCreditService) Debit(ctx context.Context, req DebitRequest) (*d
 	s.balances[req.UserID] = newBalance
 	s.totalPlatformSpend += req.Amount
 
-	// If kill switch provider is attached with a spend threshold, check if tripped (SPEC 5.5)
+	// If kill switch provider is attached with a spend threshold, check if tripped
 	if s.killSwitchProvider != nil {
 		s.killSwitchProvider.CheckSpend(s.totalPlatformSpend)
 	}
@@ -207,7 +207,7 @@ func (s *InMemoryCreditService) EstimateCost(stage string, count int) domain.Cos
 	return EstimateCost(stage, count)
 }
 
-// EstimateCost calculates stage-specific credit costs based on verified pricing (SPEC 5.2).
+// EstimateCost calculates stage-specific credit costs based on verified pricing.
 func EstimateCost(stage string, count int) domain.CostEstimate {
 	return DefaultPricing().Estimate(stage, count)
 }

@@ -413,7 +413,7 @@ func TestStrictOwnershipEnforcement(t *testing.T) {
 		t.Fatalf("expected 200 for owner, got %d", recOwner.Code)
 	}
 
-	// User 2 CANNOT fetch User 1's project -> 403 Forbidden (SPEC 10, 11.1)
+	// User 2 CANNOT fetch User 1's project -> 403 Forbidden
 	reqAttacker := httptest.NewRequest(http.MethodGet, "/api/v1/projects/c1028831-7513-5f58-8fab-f9b6868a80e5", nil)
 	reqAttacker.Header.Set("X-User-ID", "user-2")
 	recAttacker := httptest.NewRecorder()

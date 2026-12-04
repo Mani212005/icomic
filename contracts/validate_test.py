@@ -1,6 +1,7 @@
 """Contract validation tests for Icomic OpenAPI and JSON schemas."""
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -85,22 +86,25 @@ class TestContracts(unittest.TestCase):
             self.assertIn(path, spec["paths"], f"Expected path {path} in OpenAPI spec")
 
     def test_documented_public_methods_match_the_router(self):
-        api = CONTRACTS_DIR.parent / "backend/internal/api"
-        registrations = re.findall(
-            r'(?:handle|mux\.HandleFunc)\("(\w+) (/api/v1/[^"]+)"',
-            (api / "router.go").read_text() + (api / "accounts.go").read_text(),
-        )
-        served = {(method.lower(), path) for method, path in registrations}
         methods = {"get", "post", "patch", "put", "delete"}
+        served = []
         for path in sorted((CONTRACTS_DIR / "openapi").glob("*.yaml")):
             spec = yaml.safe_load(path.read_text())
             for route, detail in spec["paths"].items():
                 if route.startswith("/api/v1/"):
-                    for method in detail.keys() & methods:
-                        self.assertIn((method, route), served, path.name)
-        self.assertIn(("patch", "/api/v1/projects/{id}"), served)
-        self.assertIn(("post", "/api/v1/projects/{id}/analyze"), served)
-        self.assertFalse(any(path == "/api/v1/projects/{id}/script" for _, path in served))
+                    served += [[method, route] for method in sorted(detail.keys() & methods)]
+        served += [["patch", "/api/v1/projects/{id}"], ["post", "/api/v1/projects/{id}/analyze"]]
+        manifest = {"served": served, "absent": [["post", "/api/v1/projects/{id}/script"]]}
+        with tempfile.TemporaryDirectory(prefix="icomic-routes-") as directory:
+            file = Path(directory) / "routes.json"
+            file.write_text(json.dumps(manifest))
+            result = subprocess.run(
+                ["go", "test", "-count=1", "-run", "^TestOpenAPIRoutesAreRouted$", "./internal/api"],
+                cwd=CONTRACTS_DIR.parent / "backend",
+                env={**os.environ, "ICOMIC_ROUTE_MANIFEST": str(file)},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_account_error_codes_in_go_match_the_contract(self):
         """Every stable account error code the Go API emits must be listed in the contract."""

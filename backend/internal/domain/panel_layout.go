@@ -70,7 +70,7 @@ func LayoutFromReassignment(pages []*Page, plan map[string][]string) *PanelLayou
 }
 
 // PlanPanelMove places an existing panel of the chapter at position on the target page, moving it off the page
-// it was on. The result is validated like any reassignment (SPEC 3.5.1): the panel must belong to the chapter,
+// it was on. The result is validated like any reassignment: the panel must belong to the chapter,
 // the target may not exceed maxPerPage, and no page may be left empty. pages are in page order.
 func PlanPanelMove(pages []*Page, chapterPanels map[string]bool, panelID, targetID string, position, maxPerPage int) (*PanelLayoutEdit, error) {
 	var target *Page

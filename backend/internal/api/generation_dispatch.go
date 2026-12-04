@@ -118,7 +118,7 @@ func (s *Server) finalizeDraftSketch(ctx context.Context, job *domain.Generation
 	imgURL := s.ImageHosting.ResolveURL(resp.ImageURL)
 	pg.DraftImageURL = imgURL
 	pg.DraftImageJobID = &job.ID
-	// Cascade: draft regeneration stales line art approval (SPEC 3.6, 3.7, ARCHITECTURE 5.3)
+	// Cascade: draft regeneration stales line art approval
 	domain.StaleOnDraftRegeneration(pg, time.Now().UTC())
 	if err := s.Repo.UpdatePage(ctx, pg); err != nil {
 		return "", newSaveError(http.StatusInternalServerError, "Failed to save page", err)

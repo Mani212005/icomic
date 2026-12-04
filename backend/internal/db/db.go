@@ -22,7 +22,7 @@ var (
 	ErrInsufficientCredit = errors.New("insufficient credit balance")
 )
 
-// Repository defines persistence operations for Icomic (SPEC 9, ARCHITECTURE 2).
+// Repository defines persistence operations for Icomic.
 type Repository interface {
 	// Users & Plans
 	CreateUser(ctx context.Context, u *domain.User) error

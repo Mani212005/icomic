@@ -6,12 +6,12 @@ import (
 	"icomic/backend/internal/domain"
 )
 
-// QuotaEnforcer evaluates per-user quota and global kill switch against configured limits (SPEC 5.5).
+// QuotaEnforcer evaluates per-user quota and global kill switch against configured limits.
 type QuotaEnforcer interface {
 	CheckQuota(ctx context.Context, userID string, dailyUsage, monthlyUsage float64) error
 }
 
-// UserQuotaConfig holds daily and monthly image and spend limits (SPEC 5.5).
+// UserQuotaConfig holds daily and monthly image and spend limits.
 type UserQuotaConfig struct {
 	MaxDailyQuota   float64
 	MaxMonthlyQuota float64

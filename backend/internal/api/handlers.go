@@ -117,7 +117,7 @@ func (s *Server) getOwnedPage(r *http.Request, pageID string) (*domain.Page, int
 	return page, status
 }
 
-// checkPromptModeration screens a prompt with the AI service before dispatch (SPEC 4.5).
+// checkPromptModeration screens a prompt with the AI service before dispatch.
 func (s *Server) checkPromptModeration(r *http.Request, prompt string, hashedUID string) (bool, string, error) {
 	if s.AIClient == nil || strings.TrimSpace(prompt) == "" {
 		return false, "", nil
@@ -303,7 +303,7 @@ func (s *Server) GetProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Strict ownership enforcement (SPEC 10, 11.1)
+	// Strict ownership enforcement
 	if proj.UserID != userID {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
@@ -397,7 +397,7 @@ func (s *Server) DeleteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Strict ownership check (SPEC 10, 11.1)
+	// Strict ownership check
 	if proj.UserID != userID {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
@@ -479,7 +479,7 @@ func (s *Server) UpdateCharacter(w http.ResponseWriter, r *http.Request) {
 	// the stored age, hair, reference role and any others survive. A null value removes a key.
 	ch.VisualAttributes = mergeVisualAttributes(ch.VisualAttributes, body.VisualAttributes)
 
-	// Editing character makes approval stale (SPEC 3.2, 3.5, ARCHITECTURE 5.3)
+	// Editing character makes approval stale
 	ch.UpdatedAt = nextCharacterActivity(ch)
 	if err := s.Repo.UpdateCharacter(r.Context(), ch); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -510,7 +510,7 @@ func (s *Server) GenerateCharacterReference(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Kill switch and quota check (SPEC 5.5)
+	// Kill switch and quota check
 	if err := s.CheckKillSwitchAndQuota(r, userID); err != nil {
 		writeGenerationError(w, err)
 		return
@@ -1108,7 +1108,7 @@ func (s *Server) GeneratePanels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Panels follow an approved, unedited outline (SPEC 3.4).
+	// Panels follow an approved, unedited outline.
 	outlineApp, err := s.Repo.GetLatestApproval(r.Context(), "chapter_outline", c.ID)
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		writeLookupError(w, err, "Chapter outline approval")
@@ -1243,7 +1243,7 @@ func (s *Server) GeneratePanels(w http.ResponseWriter, r *http.Request) {
 		panels = append(panels, p)
 	}
 
-	// Automatically partition panels into pages (SPEC 3.5.1)
+	// Automatically partition panels into pages
 	pageSize := s.maxPanelsPerPage()
 
 	var pages []*domain.Page
@@ -1389,7 +1389,7 @@ func (s *Server) UpdatePanel(w http.ResponseWriter, r *http.Request) {
 		p.ImagePrompt = *updates.ImagePrompt
 	}
 
-	// The edit and the staling of every page holding the panel commit together (SPEC 3.5, 3.6).
+	// The edit and the staling of every page holding the panel commit together.
 	now := time.Now().UTC()
 	if err := s.Repo.SavePanelEdit(r.Context(), p, now); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -1560,7 +1560,7 @@ func (s *Server) UpdatePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Listing a panel that sits on another page moves it; the move, the reorder and the staling of every
-	// affected page commit together, so panels stay assigned exactly once (SPEC 3.5.1, 3.6).
+	// affected page commit together, so panels stay assigned exactly once.
 	changed, err := s.Repo.ReassignPanels(r.Context(), pg.ID, body.PanelIDs, s.maxPanelsPerPage(), time.Now().UTC())
 	if err != nil {
 		if errors.Is(err, domain.ErrInvalidPanelAllocation) {
@@ -1633,13 +1633,13 @@ func (s *Server) GenerateDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Kill switch and quota check (SPEC 5.5)
+	// Kill switch and quota check
 	if err := s.CheckKillSwitchAndQuota(r, userID); err != nil {
 		writeGenerationError(w, err)
 		return
 	}
 
-	// Prerequisite approval check: character references & chapter outline (ARCHITECTURE 5.3)
+	// Prerequisite approval check: character references & chapter outline
 	chars, err := s.Repo.ListCharacters(r.Context(), proj.ID)
 	if err != nil {
 		writeLookupError(w, err, "Character list")
@@ -1839,7 +1839,7 @@ func (s *Server) GeneratePaintedPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Kill switch and quota check (SPEC 5.5)
+	// Kill switch and quota check
 	if err := s.CheckKillSwitchAndQuota(r, userID); err != nil {
 		writeGenerationError(w, err)
 		return
