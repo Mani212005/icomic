@@ -32,6 +32,8 @@ from app.provider_diagnostics import ProviderDiagnostics
 @pytest.mark.parametrize(
     "target,shape,occurrence",
     [
+        ("local_deny", None, 0),
+        ("provider_deny", None, 0),
         ("moderate_prompt", "http_404", 1),
         ("moderate_prompt", "moderation_length_873", 1),
         ("analyze_script", "schema_echo", 6),
@@ -79,7 +81,9 @@ def test_long_flow_stops_at_each_failed_stage(
         if operation == target and operation_counts[operation] == occurrence:
             if shape in {"partial_body", "legacy_partial_body"}:
                 return httpx.Response(
-                    200, stream=DisconnectedBody(), headers={"Content-Length": "1315453"}
+                    200,
+                    stream=DisconnectedBody(),
+                    headers={"Content-Length": "1315453"},
                 )
             record = load(shape)
             return httpx.Response(record["status"], json=record["body"])
@@ -90,13 +94,17 @@ def test_long_flow_stops_at_each_failed_stage(
         if isinstance(messages[-1]["content"], list):
             return httpx.Response(200, json=load("vision")["body"])
         text = FakeLanguageAdapter().complete("fake", [Message(**m) for m in messages])
+        if target == "provider_deny" and operation == "moderate_prompt":
+            text = "BLOCK synthetic provider denial"
         if target == "complete_with_extras" and operation == "analyze_script":
             template = json.loads(text)[0]
             text = json.dumps([{**template, "name": f"Hero{n:02}"} for n in range(10)])
         if target == "complete_with_reasoning_load" and operation == "moderate_prompt":
             policy = GENERATION_POLICIES["moderation"]
             assert payload["reasoning_effort"] == "minimal"
-            assert payload["max_tokens"] == policy.answer_tokens + policy.reasoning_reserve
+            assert (
+                payload["max_tokens"] == policy.answer_tokens + policy.reasoning_reserve
+            )
             observed = load("moderation_length_873")["body"]
             assert payload["max_tokens"] > observed["usage"]["completion_tokens"]
             observed["choices"][0]["message"]["content"] = "SAFE"
@@ -118,8 +126,12 @@ def test_long_flow_stops_at_each_failed_stage(
         "diagnostics": diagnostics,
     }
     adapters = build_adapters_from_env()
-    adapters.language = FakeLanguageAdapter(replay_adapter=MetaLanguageAdapter(**kwargs))
-    adapters.image = FakeImageAdapter(replay_adapter=MetaImageAdapter(**kwargs, cost_stage="image"))
+    adapters.language = FakeLanguageAdapter(
+        replay_adapter=MetaLanguageAdapter(**kwargs)
+    )
+    adapters.image = FakeImageAdapter(
+        replay_adapter=MetaImageAdapter(**kwargs, cost_stage="image")
+    )
     adapters.vision = FakeVisionAdapter(
         replay_adapter=MetaVisionAdapter(**kwargs, cost_stage="vision")
     )
@@ -148,9 +160,13 @@ def test_long_flow_stops_at_each_failed_stage(
         @app.middleware("http")
         async def legacy_unknown_response(request, call_next):
             response = await call_next(request)
-            if request.url.path.endswith("generate-draft-sketch") and response.status_code == 502:
+            if (
+                request.url.path.endswith("generate-draft-sketch")
+                and response.status_code == 502
+            ):
                 return JSONResponse(
-                    {"code": "ERROR", "message": "legacy interrupted body"}, status_code=500
+                    {"code": "ERROR", "message": "legacy interrupted body"},
+                    status_code=500,
                 )
             return response
 
@@ -176,7 +192,11 @@ def test_long_flow_stops_at_each_failed_stage(
         }
         with (tmp_path / "go.log").open("w") as log:
             backend = subprocess.Popen(
-                [str(compiled_go_server)], env=env, stdout=log, stderr=log, start_new_session=True
+                [str(compiled_go_server)],
+                env=env,
+                stdout=log,
+                stderr=log,
+                start_new_session=True,
             )
         api_url = f"http://127.0.0.1:{go_port}"
         wait_for_health(api_url + "/healthz")
@@ -192,25 +212,55 @@ def test_long_flow_stops_at_each_failed_stage(
         )
         guard = runner.CostGuard(float("inf"), False)
         guard.script_file = repo_root / "tests/fixtures/the_tide_clock.txt"
+        if target == "local_deny":
+            guard.script_file = tmp_path / "blocked-script.txt"
+            guard.script_file.write_text(
+                "A neutral synthetic story containing the word nsfw."
+            )
+        if target in {"local_deny", "provider_deny"}:
+            with pytest.raises(runner.E2EError):
+                runner.run_flow(guard, tmp_path)
+            assert calls == ([] if target == "local_deny" else ["moderate_prompt"])
+            assert not (tmp_path / "latest.pdf").exists()
+            assert all(call["stage"] != "image" for call in ledger.report()["calls"])
+            return
         if target.startswith("complete_with_"):
             pages, _ = runner.run_flow(guard, tmp_path)
             assert (guard.panel_count, pages, guard.pdf_page_count) == (51, 12, 13)
             if target == "complete_with_extras":
-                characters = runner.json_request(f"/api/v1/projects/{guard.project_id}/characters")[
-                    "characters"
-                ]
+                characters = runner.json_request(
+                    f"/api/v1/projects/{guard.project_id}/characters"
+                )["characters"]
                 assert len(characters) == 10
                 assert all(c.get("approved_at") for c in characters)
                 extras = [
-                    c for c in characters if c["visual_attributes"]["reference_role"] == "extra"
+                    c
+                    for c in characters
+                    if c["visual_attributes"]["reference_role"] == "extra"
                 ]
-                assert len(extras) == 4 and all(not c.get("reference_image_url") for c in extras)
+                assert len(extras) == 4 and all(
+                    not c.get("reference_image_url") for c in extras
+                )
                 assert operation_counts["generate_character_reference"] == 6
             else:
                 moderation = [
-                    c for c in ledger.report()["calls"] if c["operation"] == "moderate_prompt"
+                    c
+                    for c in ledger.report()["calls"]
+                    if c["operation"] == "moderate_prompt"
                 ]
-                assert moderation and all(c["usage"]["reasoning_tokens"] == 873 for c in moderation)
+                assert moderation and all(
+                    c["usage"]["reasoning_tokens"] == 873 for c in moderation
+                )
+            report = ledger.report()
+            credit_usage = runner.json_request("/api/v1/me/credit-usage")
+            assert credit_usage["provider_spend"]["spent_usd"] == pytest.approx(
+                report["cumulative_accounted_spend_usd"]
+            )
+            assert credit_usage["balance"] > 0
+            assert any(
+                entry["transaction_type"] == "debit"
+                for entry in credit_usage["usage_history"]
+            )
             return
         with pytest.raises(runner.E2EError):
             runner.run_flow(guard, tmp_path)
@@ -256,7 +306,9 @@ def test_long_flow_stops_at_each_failed_stage(
                         json=queued["payload"]["request"],
                         timeout=10,
                     )
-                    assert replay.status_code == (500 if shape == "legacy_partial_body" else 502)
+                    assert replay.status_code == (
+                        500 if shape == "legacy_partial_body" else 502
+                    )
                     assert replay.json()["code"] == (
                         "ERROR" if shape == "legacy_partial_body" else "OUTCOME_UNKNOWN"
                     )
@@ -273,7 +325,10 @@ def test_long_flow_stops_at_each_failed_stage(
             assert not characters
         if target == "generate_character_reference":
             assert all(not c.get("reference_image_url") for c in characters)
-        chapters = runner.json_request(f"/api/v1/projects/{project}/chapters").get("chapters") or []
+        chapters = (
+            runner.json_request(f"/api/v1/projects/{project}/chapters").get("chapters")
+            or []
+        )
         if target in {
             "moderate_prompt",
             "analyze_script",
@@ -282,10 +337,12 @@ def test_long_flow_stops_at_each_failed_stage(
         }:
             assert not chapters
         for chapter in chapters:
-            panels = runner.json_request(f"/api/v1/chapters/{chapter['id']}/panels").get(
-                "panels", []
+            panels = runner.json_request(
+                f"/api/v1/chapters/{chapter['id']}/panels"
+            ).get("panels", [])
+            pages = runner.json_request(f"/api/v1/chapters/{chapter['id']}/pages").get(
+                "pages", []
             )
-            pages = runner.json_request(f"/api/v1/chapters/{chapter['id']}/pages").get("pages", [])
             if target == "generate_panel_text":
                 assert not panels and not pages
             if pages:
@@ -297,9 +354,9 @@ def test_long_flow_stops_at_each_failed_stage(
             # The real handler saves its job before dispatch, but only links
             # draft_image_job_id on success. Resume must use the durable job's
             # entity rather than silently issue an ordinary missing-art call.
-            first_page = runner.json_request(f"/api/v1/chapters/{chapters[0]['id']}/pages")[
-                "pages"
-            ][0]
+            first_page = runner.json_request(
+                f"/api/v1/chapters/{chapters[0]['id']}/pages"
+            )["pages"][0]
             assert not first_page.get("draft_image_job_id")
             assert status["job"]["entity_id"] == first_page["id"]
             resumed = runner.CostGuard(float("inf"), False)
@@ -317,10 +374,14 @@ def test_long_flow_stops_at_each_failed_stage(
             assert ledger.report()["uncertain_amount_usd"] == 0.01
             assert ledger.report()["calls"][-1]["status"] == "completed"
             assert (
-                runner.json_request(f"/api/v1/generation-jobs/{failed_call['job_id']}")["job"]
+                runner.json_request(f"/api/v1/generation-jobs/{failed_call['job_id']}")[
+                    "job"
+                ]
                 == status["job"]
             )
-            updated = runner.json_request(f"/api/v1/chapters/{chapters[0]['id']}/pages")["pages"][0]
+            updated = runner.json_request(
+                f"/api/v1/chapters/{chapters[0]['id']}/pages"
+            )["pages"][0]
             assert updated["draft_image_job_id"] != failed_call["job_id"]
             # Completed projects can export without retry flags or provider work.
             before_export = ledger.report()

@@ -27,7 +27,7 @@ from manual.meta_live_check import (
     validate_budget,
 )
 
-from app.costs import GENERATION_POLICIES
+from app.costs import GENERATION_POLICIES, PRICE_PER_IMAGE_FLAT_USD
 
 FIXTURES_DIR = Path(__file__).resolve().parent.parent / "fixtures" / "meta"
 MOCK_BASE_URL = "http://mock.meta.internal/v1"
@@ -571,7 +571,13 @@ def test_wire_caps_and_budget_estimates_include_reserve(tmp_path, monkeypatch, r
         GENERATION_POLICIES["review"].answer_tokens
         + max(GENERATION_POLICIES["review"].reasoning_reserve, reserve),
     )
-    assert calculate_checklist_worst_case(reserve) < 0.05
+    expected = PRICE_PER_IMAGE_FLAT_USD + sum(
+        calculate_token_cost(
+            GENERATION_POLICIES[stage].input_bound, captured[wire_stage]["max_tokens"]
+        )
+        for stage, wire_stage in (("check_language", "language"), ("review", "vision"))
+    )
+    assert calculate_checklist_worst_case(reserve) == pytest.approx(expected)
 
 
 def test_reasoning_tokens_billed_as_output_without_double_counting(tmp_path):

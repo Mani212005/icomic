@@ -20,6 +20,14 @@ from app.services.script import ScriptService
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/meta/observed/moderation_length_873.json"
 
 
+@pytest.mark.parametrize("stage", GENERATION_POLICIES)
+def test_policy_budgets_preserve_visible_answer_headroom(stage):
+    policy = GENERATION_POLICIES[stage]
+    assert policy.answer_tokens >= 256
+    assert policy.reasoning_reserve >= policy.reasoning_bound
+    assert policy.answer_tokens + policy.reasoning_reserve >= policy.observed_completion
+
+
 @pytest.mark.parametrize("fake", [False, True])
 @pytest.mark.parametrize("truncated", [False, True])
 def test_observed_reasoning_load_and_real_truncation(tmp_path, fake, truncated):

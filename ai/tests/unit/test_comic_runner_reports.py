@@ -150,6 +150,14 @@ def test_runner_reconciles_all_provider_calls_including_moderation_and_failure(t
     assert len(guard.stages) == 2
     assert guard.provider_report["accounted_spend_usd"] == 0.01029325
     assert guard.provider_report["unpriced_calls"] == 1
+    expected_total = 0.017006 + 0.01029325
+    assert guard.provider_report["cumulative_accounted_spend_usd"] == pytest.approx(expected_total)
+    # Reattach to the same ledger and refresh twice as polling would.
+    attached = runner.CostGuard(2, True, ledger_path=path, prior_spend=0.017006)
+    for _ in range(2):
+        attached.refresh()
+        assert attached.provider_report == guard.provider_report
+        assert len(attached.stages) == 2
 
 
 def test_runner_refuses_missing_ledger_before_any_api_request(tmp_path):
