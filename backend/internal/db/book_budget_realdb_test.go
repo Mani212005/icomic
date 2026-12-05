@@ -219,6 +219,18 @@ func TestRealDBBookAndDailyBudgets(t *testing.T) {
 	if count != 80 {
 		t.Fatalf("regeneration/failure count: %d", count)
 	}
+	for n := 0; n < 2; n++ {
+		refund, err := repo.RefundGeneration(ctx, regenerated.ID, .004)
+		must(t, err)
+		if !near(refund.Amount, .004) {
+			t.Fatalf("partial refund amount changed on replay: %v", refund.Amount)
+		}
+	}
+	count, err = repo.GetUserDailyImageCount(ctx, user.ID, time.Now().Add(-24*time.Hour))
+	must(t, err)
+	if count != 80 {
+		t.Fatalf("partial refund released an image slot: %d", count)
+	}
 	must(t, repo.DeleteProject(ctx, first.ID))
 	count, err = repo.GetUserDailyImageCount(ctx, user.ID, time.Now().Add(-24*time.Hour))
 	must(t, err)

@@ -3,7 +3,7 @@
 Validates that:
 - Migrations have paired up and down files with sequential version ordering.
 - Down migrations fully reverse up migrations in proper reverse dependency order.
-- All entities and columns defined in docs/SPEC.md Section 9 are present with correct types.
+- All entities and columns are present with correct types.
 - All generation job properties and enums match contracts/schemas/job.schema.json.
 - All credit ledger properties and enums match contracts/schemas/credit.schema.json.
 - Foreign key references, unique constraints, and indexes are defined.
@@ -431,7 +431,7 @@ class TestMigrationsStructural(unittest.TestCase):
             )
 
     def test_table_presence_against_docs(self):
-        """Assert all 13 core tables defined in docs/SPEC.md Section 9 are created."""
+        """Assert all 13 core tables are created."""
         expected_tables = {
             "plans",
             "users",
@@ -448,10 +448,10 @@ class TestMigrationsStructural(unittest.TestCase):
             "exports",
         }
         for table in expected_tables:
-            self.assertIn(table, self.tables, f"Missing table '{table}' from SPEC.md Section 9")
+            self.assertIn(table, self.tables, f"Missing table '{table}' from the schema")
 
     def test_column_presence_against_docs(self):
-        """Assert every column documented in SPEC.md Section 9 exists in the respective table."""
+        """Assert every expected column exists in the respective table."""
         spec_columns = {
             "users": [
                 "id",
@@ -588,7 +588,7 @@ class TestMigrationsStructural(unittest.TestCase):
                 self.assertIn(
                     col,
                     table_cols,
-                    f"Column '{col}' missing from table '{table}' (specified in SPEC.md Section 9)",
+                    f"Column '{col}' missing from table '{table}' (expected column)",
                 )
 
     def test_schema_against_contracts_json_schemas(self):
@@ -707,6 +707,24 @@ class TestMigrationsStructural(unittest.TestCase):
                 (tgt_tbl, tgt_col),
                 f"Table '{src_tbl}' column '{src_col}' must reference '{tgt_tbl}({tgt_col})'",
             )
+
+    def test_dispatch_states_and_artifact_identity_match_the_current_migrations(self):
+        sql = strip_sql_comments(self.all_up_sql)
+        state_checks = re.findall(
+            r"CHECK\s*\(state\s+IN\s*\(([^)]*)\)\)", sql, re.IGNORECASE
+        )
+        self.assertTrue(state_checks, "dispatch state check missing")
+        self.assertEqual(
+            set(re.findall(r"'([^']+)'", state_checks[-1])),
+            {"pending", "delivered", "cancelled"},
+        )
+        self.assertRegex(
+            sql, r"(?i)job_id\s+UUID\s+PRIMARY KEY REFERENCES generation_jobs\(id\) ON DELETE CASCADE"
+        )
+        self.assertRegex(sql, r"(?i)image_url\s+TEXT\s+PRIMARY KEY")
+        self.assertEqual(
+            self.tables["artifact_provenance"]["foreign_keys"]["project_id"], ("projects", "id")
+        )
 
     def test_stale_approval_rule_semantics(self):
         """Assert approval timestamps, updated_at timestamps, and completed_at exist for stale approval rules."""

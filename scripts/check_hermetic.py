@@ -15,15 +15,18 @@ Any other occurrence (in tests, workflows, fixtures, or other adapter modules) f
 
 from __future__ import annotations
 
+import argparse
+import ast
 import os
 import re
 import sys
+from importlib.util import resolve_name
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Directories to inspect
-INSPECT_DIRS = ["ai", "backend", "contracts", "frontend", ".github"]
+INSPECT_DIRS = ["ai", "backend", "contracts", "frontend", "tests", ".github"]
 
 # Directories and files to exclude from inspection
 EXCLUDE_DIRS = {
@@ -116,6 +119,89 @@ LOCAL_POSTGRES_URL = re.compile(
     re.IGNORECASE,
 )
 
+NETWORK_IMPORTS = {"aiohttp", "boto3", "httpx", "redis", "requests", "socket", "urllib.request"}
+SERVICE_ADAPTER_IMPORTS = {
+    "app.adapters.meta_http.MetaAPIError",
+    "app.adapters.meta_http.MetaConfigurationError",
+    "app.adapters.meta_http.MetaContentPolicyError",
+    "app.adapters.meta_http.MetaEmptyResponseError",
+    "app.adapters.meta_http.MetaRateLimitError",
+    "app.adapters.meta_http.MetaTransientError",
+    "app.adapters.meta_http.MetaUnknownOutcomeError",
+    "app.adapters.meta_http.detect_image_media_type",
+}
+WORKFLOW_EGRESS = re.compile(
+    r"\b(?:curl|wget)\b.*https?://(?!localhost[:/]|127\.0\.0\.1[:/])|"
+    r"\b(?:network_mode:\s*host|--network[= ]host)\b"
+)
+PROD_OVERRIDE = re.compile(
+    r"\b(?:network_mode|extra_hosts|META_API_BASE_URL|META_API_KEY|ICOMIC_E2E_LIVE)\s*:"
+)
+PRIVATE_BROWSER_NAME = re.compile(
+    rb"\b(?:META_API_KEY|DATABASE_URL|REDIS_URL|MEDIA_SIGNING_SECRET|"
+    rb"PROVIDER_SPEND_CAP_USD|ICOMIC_E2E_COST_CAP_USD)\b"
+)
+
+
+def python_imports(tree: ast.AST, package: str):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for name in node.names:
+                yield node.lineno, name.name
+        elif isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
+            module = resolve_name(module, package)
+            for name in node.names:
+                yield node.lineno, f"{module}.{name.name}"
+
+
+def check_python_boundaries(path: Path, relative: Path, source: str) -> list[Violation]:
+    if relative.parts[:2] != ("ai", "app") or relative.suffix != ".py":
+        return []
+    package = ".".join(relative.parts[1:-1])
+    tree = ast.parse(source, filename=str(path))
+    lines = source.splitlines()
+    violations = []
+    in_service = relative.parts[2] == "services"
+    in_adapter = relative.parts[2] == "adapters"
+    for line, name in python_imports(tree, package):
+        if in_service and any(
+            name == module or name.startswith(module + ".") for module in NETWORK_IMPORTS
+        ):
+            violations.append(Violation(path, line, "SERVICE_NETWORK_IMPORT", lines[line - 1]))
+        if name != "app.adapters" and not name.startswith("app.adapters."):
+            continue
+        is_port = name.split(".")[3:4] == ["port"]
+        is_wiring = relative.as_posix() == "ai/app/main.py" and name.startswith(
+            "app.adapters.factory."
+        )
+        is_utility = name == "app.adapters.image.conditioning" or name.startswith(
+            "app.adapters.image.conditioning."
+        ) or name in SERVICE_ADAPTER_IMPORTS
+        if not (in_adapter or is_port or is_wiring or (in_service and is_utility)):
+            violations.append(Violation(path, line, "ADAPTER_WIRING_IMPORT", lines[line - 1]))
+    return violations
+
+
+def check_browser_bundle(directory: Path, sentinel: str) -> int:
+    assets = sorted(
+        path for path in directory.rglob("*")
+        if path.suffix in {".js", ".mjs", ".html", ".json", ".css", ".map"}
+    )
+    if not assets:
+        print(f"No browser assets found under {directory}", file=sys.stderr)
+        return 1
+    leaked = []
+    for path in assets:
+        contents = path.read_bytes()
+        if sentinel.encode() in contents or PRIVATE_BROWSER_NAME.search(contents):
+            leaked.append(path)
+    if leaked:
+        print("Private environment leaked into browser assets:", *leaked, sep="\n", file=sys.stderr)
+        return 1
+    print(f"Scanned {len(assets)} browser assets for private configuration.")
+    return 0
+
 
 class Violation:
     def __init__(self, path: Path, line_number: int, rule: str, snippet: str):
@@ -165,6 +251,7 @@ def check_file(path: Path) -> list[Violation]:
     )
     is_workflow = ".github" in path.parts and path.suffix in [".yml", ".yaml"]
     is_config = path.name in ["pyproject.toml", "pytest.ini", "Makefile", "package.json"]
+    is_prod_override = path.parts[-2:] == ("deploy", "docker-compose.prod.yml")
 
     try:
         rel_path_str = str(path.relative_to(REPO_ROOT)).replace("\\", "/")
@@ -282,18 +369,35 @@ def check_file(path: Path) -> list[Violation]:
                         Violation(path, line_idx, "NO_LIVE_DB_CONNECTIONS_IN_TESTS", line)
                     )
 
+    if is_workflow or is_prod_override:
+        for line_idx, line in enumerate(lines, 1):
+            if line.lstrip().startswith("#"):
+                continue
+            if is_workflow and re.search(r"\$\{\{\s*secrets\s*(?:\.|\[)", line):
+                violations.append(Violation(path, line_idx, "NO_WORKFLOW_SECRETS", line))
+            if is_workflow and WORKFLOW_EGRESS.search(line):
+                violations.append(Violation(path, line_idx, "NO_WORKFLOW_EGRESS", line))
+            if is_prod_override and PROD_OVERRIDE.search(line):
+                violations.append(Violation(path, line_idx, "NO_PROD_BOUNDARY_OVERRIDE", line))
     return violations
 
 
 def run_checks(root: Path) -> int:
     print(f"Running hermetic guard checks on repository at {root}...")
     files = get_files_to_check(root)
+    files.append(root / "deploy/docker-compose.prod.yml")
     print(f"Scanning {len(files)} files across {', '.join(INSPECT_DIRS)}...")
 
     all_violations: list[Violation] = []
     for file_path in files:
         violations = check_file(file_path)
         all_violations.extend(violations)
+        if file_path.suffix == ".py":
+            all_violations.extend(
+                check_python_boundaries(
+                    file_path, file_path.relative_to(root), file_path.read_text(encoding="utf-8")
+                )
+            )
 
     if all_violations:
         print(f"\n[FAILED] Hermetic guard found {len(all_violations)} violation(s):", file=sys.stderr)
@@ -310,4 +414,12 @@ def run_checks(root: Path) -> int:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--browser-bundle", type=Path)
+    parser.add_argument("--sentinel")
+    args = parser.parse_args()
+    if args.browser_bundle:
+        if not args.sentinel:
+            parser.error("--browser-bundle requires --sentinel")
+        sys.exit(check_browser_bundle(args.browser_bundle, args.sentinel))
     sys.exit(run_checks(REPO_ROOT))

@@ -37,21 +37,22 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Run Hermetic Guard Unit Tests
-        run: |
-          python scripts/check_hermetic_test.py
-          python scripts/check_readme_test.py
-          python scripts/check_generated_test.py
-          python scripts/check_compose_test.py
-
-      - name: Run Hermetic Guard Repository Verification
-        run: python scripts/check_hermetic.py
+      - name: Run Hermetic Guard
+        run: make guard-hermetic
 
   contracts:
     name: Contracts & Schemas Validation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Fetch pinned contract baseline
+        run: git fetch --no-tags --depth=1 origin c3ea0934597854ce94c7cdd61df8a0d9be23207e
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -68,8 +69,14 @@ jobs:
       - name: Validate OpenAPI spec and JSON schemas
         run: python contracts/validate_test.py
 
+      - name: Install pinned OpenAPI compatibility tool
+        run: make install-oasdiff
+
+      - name: Enforce versioned breaking changes
+        run: sh scripts/loopback_only.sh python contracts/validate_test.py --check-compatibility "$(go env GOPATH)/bin/oasdiff"
+
       - name: Lint workflows
-        run: make lint-workflows
+        run: make install-actionlint lint-workflows
 
   compose:
     name: Compose Config & Personal-Run Invariants
@@ -85,6 +92,12 @@ jobs:
       - name: Render every Compose file and check its invariants
         run: make check-compose
 
+      - name: Provision PostgreSQL smoke test image
+        run: docker pull postgres:16-alpine
+
+      - name: Verify backup and restore with disposable volumes
+        run: make test-backup-restore
+
   contract-models:
     name: OpenAPI Generated Model Drift Check
     runs-on: ubuntu-latest
@@ -94,7 +107,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: backend/go.mod
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -147,7 +160,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: backend/go.mod
           cache: true
           cache-dependency-path: backend/go.sum
 
@@ -165,7 +178,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: backend/go.mod
           cache: true
           cache-dependency-path: backend/go.sum
 
@@ -201,14 +214,13 @@ jobs:
           uv sync --locked
 
       - name: Run Hermetic Unit & Contract Tests
-        run: |
-          cd backend
-          go test -v -race ./...
+        run: sh scripts/loopback_only.sh make test-backend
 
       - name: Build Go Backend
-        run: |
-          cd backend
-          go build -v ./...
+        run: make build-backend
+
+      - name: Launch the Go server package against a loopback fake
+        run: sh scripts/loopback_only.sh make test-backend-entrypoint
 
   ai-service:
     name: Python AI Service Checks & Tests
@@ -241,14 +253,23 @@ jobs:
       - name: Install PDF verification tools
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
+      - name: Set up Node.js for Pyright
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install pinned Pyright
+        run: make install-pyright
+
+      - name: Type check adapter ports
+        run: make check-adapter-types
+
       - name: Run Hermetic Unit & Contract Tests
-        run: |
-          cd ai
-          uv run --frozen pytest -v
+        run: sh scripts/loopback_only.sh make test-ai
 
   frontend:
     name: Svelte Frontend Checks & Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -262,7 +283,7 @@ jobs:
       - name: Install dependencies
         run: |
           cd frontend
-          npm ci
+          npm ci --engine-strict
 
       - name: Lint & Type Check (svelte-check)
         run: |
@@ -274,10 +295,15 @@ jobs:
           cd frontend
           npm test
 
-      - name: Build Application
-        run: |
-          cd frontend
-          npm run build
+      - name: Build Application and Check Private Configuration
+        run: make check-browser-bundle
+
+      - name: Provision pinned headless Chromium
+        working-directory: frontend
+        run: npm exec -- playwright install --with-deps chromium --only-shell
+
+      - name: Exercise the demo and editor on loopback
+        run: sh scripts/loopback_only.sh make test-browser
 
   e2e:
     name: End-to-End API Integration Suite
@@ -288,7 +314,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: backend/go.mod
           cache: true
           cache-dependency-path: backend/go.sum
 
@@ -311,8 +337,12 @@ jobs:
       - name: Install PDF verification tools
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
+      - name: Provision cached Go dependencies
+        working-directory: backend
+        run: go mod download
+
       - name: Run End-to-End Suite
-        run: make test-e2e
+        run: sh scripts/loopback_only.sh make test-e2e
 
   ci-success:
     name: CI Success

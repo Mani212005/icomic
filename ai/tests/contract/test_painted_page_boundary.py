@@ -66,7 +66,8 @@ def test_painted_page_endpoint_accepts_variants_and_preserves_story(variant):
 
 
 @pytest.mark.parametrize("variant", ["draft-conditioned", "direct-from-brief"])
-def test_painted_page_stage_constraints_roles_and_wire_conditioning(variant):
+@pytest.mark.parametrize("overlay", [False, True], ids=["baked", "overlay"])
+def test_painted_page_stage_constraints_roles_and_wire_conditioning(variant, overlay, monkeypatch):
     """Exercise endpoint, render brief, real adapter, and wire builder on mock Meta HTTP transport."""
     captured = []
     fixture = json.loads(
@@ -90,6 +91,8 @@ def test_painted_page_stage_constraints_roles_and_wire_conditioning(variant):
     char_content = image_bytes("Nia-character-identity")
     draft_url = storage.put("draft.png", draft_content, "image/png")
     char_url = storage.put("char.png", char_content, "image/png")
+    style_content = image_bytes("style-finish")
+    style_url = storage.put("style.png", style_content, "image/png")
 
     panel = {
         "panel_number": 1,
@@ -121,7 +124,15 @@ def test_painted_page_stage_constraints_roles_and_wire_conditioning(variant):
         "draft_image_url": draft_url if variant == "draft-conditioned" else None,
         "panels": [panel],
         "character_identities": identities,
+        "style_reference_image_url": style_url,
     }
+    if overlay:
+        path = Path(__file__).parents[1] / "fixtures/lettering/speech-tail.input.json"
+        payload["lettering_document"] = {
+            **json.loads(path.read_text()),
+            "page_id": payload["page_id"],
+        }
+    monkeypatch.setenv("LETTERING_SUBJECT_DETECTION_ENABLED", "true")
 
     with TestClient(app) as client:
         response = client.post("/internal/v1/generate-painted-page", json=payload)
@@ -133,7 +144,9 @@ def test_painted_page_stage_constraints_roles_and_wire_conditioning(variant):
     parts = wire["input"][0]["content"]
 
     expected_images = (
-        [draft_content, char_content] if variant == "draft-conditioned" else [char_content]
+        [draft_content, char_content, style_content]
+        if variant == "draft-conditioned"
+        else [char_content, style_content]
     )
     attached_images = [base64.b64decode(part["image_url"].split(",")[1]) for part in parts[:-1]]
     assert attached_images == expected_images
@@ -149,13 +162,20 @@ def test_painted_page_stage_constraints_roles_and_wire_conditioning(variant):
     assert "flat white fills" not in prompt.lower()
     assert "black and white line art" not in prompt.lower()
     assert "upright portrait page with a 2:3 aspect ratio" in prompt.lower()
-    assert "never write a speaker's name or a speaker label inside a bubble" in prompt.lower()
-    assert "nia: hold steady!" not in prompt.lower()
-    assert '"dialogue": "hold steady!"' in prompt.lower()
+    if overlay:
+        assert "TEXT-FREE comic artwork" in prompt
+        for private_text in ("Hold steady!", "The lantern flickers in the squall", "We found it!"):
+            assert private_text not in prompt
+    else:
+        assert "never write a speaker's name or a speaker label inside a bubble" in prompt.lower()
+        assert "nia: hold steady!" not in prompt.lower()
+        assert '"dialogue": "hold steady!"' in prompt.lower()
+    assert app.state.vision_adapter.subject_calls == int(overlay)
 
     # Verify structured brief and source reference roles.
     brief = json.JSONDecoder().raw_decode(prompt[prompt.index("{") :])[0]
     refs = brief["references"]
+    assert "approved style reference" in refs[-1]["role"]
     assert len(refs) == len(expected_images)
     assert [ref["input_image_index"] for ref in refs] == list(range(1, len(expected_images) + 1))
     assert [ref["sha256"] for ref in refs] == [

@@ -64,7 +64,7 @@ func TestRealDBCancelPendingStopsTheJobAndRefundsOnce(t *testing.T) {
 	queue := &savedQueue{}
 	crashed := f.crashedServer(queue.client())
 	start := f.balance(t)
-	jobID, _, _, _ := receiptOf(t, f.generate(crashed))
+	jobID, _, _, _ := receiptOf(t, f.generateKeyed(crashed, "cancel-then-replay"))
 	if !near(f.balance(t), start-0.01) || f.quotaRows(t) != 1 {
 		t.Fatalf("setup: expected one debit and one quota slot, got balance %v and %d slots", f.balance(t), f.quotaRows(t))
 	}
@@ -105,6 +105,10 @@ func TestRealDBCancelPendingStopsTheJobAndRefundsOnce(t *testing.T) {
 	}
 	if f.ledger(t, "refund") != 1 || !near(f.balance(t), start) {
 		t.Fatalf("repeated cancels must refund exactly once, got %d refunds, balance %v", f.ledger(t, "refund"), f.balance(t))
+	}
+	recovered, status, _, _ := receiptOf(t, f.generateKeyed(server, "cancel-then-replay"))
+	if recovered != jobID || status != "cancelled" || f.ledger(t, "debit") != 1 || f.quotaRows(t) != 0 {
+		t.Fatalf("replayed cancelled receipt changed admission: %s %s", recovered, status)
 	}
 	// The user can generate again with a fresh key.
 	if rec := f.generate(f.crashedServer(queue.client())); rec.Code != http.StatusAccepted {

@@ -101,9 +101,15 @@ def test_print_treatment_has_paper_white_instead_of_pure_white() -> None:
     assert max(finished.getextrema()[channel][1] for channel in range(3)) < 255
 
 
-def test_finish_page_endpoint_stores_a_deterministic_immutable_derivative() -> None:
+def test_finish_page_endpoint_stores_a_deterministic_immutable_derivative(monkeypatch) -> None:
     storage = FakeStorageAdapter()
     app = create_app()
+
+    def unexpected_provider(*args, **kwargs):
+        pytest.fail("Finishing stored art must run locally")
+
+    monkeypatch.setattr(app.state.image_adapter, "generate", unexpected_provider)
+    monkeypatch.setattr(app.state.vision_adapter, "detect_subjects", unexpected_provider)
     app.state.storage_adapter = storage
     source = _encode(Image.new("RGB", (83, 117), (132, 87, 46)))
     app.state.media_fetch_adapter = type("Media", (), {"fetch": lambda self, _url: source})()

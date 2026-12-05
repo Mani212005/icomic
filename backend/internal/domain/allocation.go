@@ -9,7 +9,7 @@ import (
 var ErrInvalidPanelAllocation = errors.New("invalid panel allocation")
 
 // PlanPanelReassignment validates placing panelIDs, in order, on the target page and returns the resulting
-// ordered panel IDs of every page whose allocation changes (SPEC 3.5.1). Listing a panel that sits on another
+// ordered panel IDs of every page whose allocation changes. Listing a panel that sits on another
 // page of the chapter moves it, so the chapter's panels stay assigned exactly once. The target must keep every
 // panel it already has, no page may be left empty, and maxPerPage (when positive) caps the target page.
 // pages are the chapter's pages and chapterPanels its panel IDs. An empty result means nothing changes.

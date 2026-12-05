@@ -1,6 +1,7 @@
 """Exercise every comic service using strict, hermetic Meta HTTP responses."""
 
 import base64
+import hashlib
 import json
 import struct
 import zlib
@@ -9,6 +10,7 @@ from uuid import uuid4
 
 import httpx
 import jsonschema
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -17,9 +19,11 @@ from app.adapters.image.meta import MetaImageAdapter
 from app.adapters.language.fake import FakeLanguageAdapter
 from app.adapters.language.meta import MetaLanguageAdapter
 from app.adapters.language.port import Message
+from app.adapters.vision.meta import MetaVisionAdapter
 from app.costs import GENERATION_POLICIES
 from app.main import create_app
 from app.provider_costs import ProviderCostLedger
+from app.provider_diagnostics import ProviderDiagnostics
 
 
 def webp_with_provenance():
@@ -32,13 +36,17 @@ def webp_with_provenance():
 def test_entire_meta_service_flow_with_webp_and_moderation_costs(tmp_path):
     webp = webp_with_provenance()
     calls = []
+    raw_user = str(uuid4())
+    hashed_user = hashlib.sha256(raw_user.encode()).hexdigest()
 
     def respond(request):
         if request.url.path.endswith("/responses/input_tokens"):
             return httpx.Response(200, json={"input_tokens": 100})
         payload = json.loads(request.content)
+        assert raw_user.encode() not in request.content
         calls.append((request.url.path, payload))
         if request.url.path.endswith("/chat/completions"):
+            assert payload.get("user") in (None, hashed_user)
             assert any(m["role"] in {"user", "tool"} for m in payload["messages"])
             assert payload["max_tokens"] >= 1024 + 32
             content = payload["messages"][-1]["content"]
@@ -74,6 +82,7 @@ def test_entire_meta_service_flow_with_webp_and_moderation_costs(tmp_path):
                 },
             )
         assert request.url.path.endswith("/responses")
+        assert payload["user"] == hashed_user
         assert payload["input"][0]["role"] == "user"
         for part in payload["input"][0]["content"]:
             if part["type"] == "input_image":
@@ -105,7 +114,7 @@ def test_entire_meta_service_flow_with_webp_and_moderation_costs(tmp_path):
     app = create_app(adapters)
     client = TestClient(app)
     project, character, chapter, page = [str(uuid4()) for _ in range(4)]
-    common = {"hashed_user_id": "hashed-user", "project_id": project}
+    common = {"hashed_user_id": hashed_user, "project_id": project}
 
     def post(operation, **payload):
         request = {**common, "job_id": str(uuid4()), **payload}
@@ -195,6 +204,89 @@ def test_entire_meta_service_flow_with_webp_and_moderation_costs(tmp_path):
     assert abs(report["actual_spend_usd"] - (4 * 0.0003375 + 3 * 0.01)) < 1e-12
     saved = (tmp_path / "costs.json").read_text()
     assert "A bird" not in saved and "mock-key" not in saved
+
+
+def test_vision_uses_hashed_attribution_with_mock_transport():
+    raw_user = str(uuid4())
+    hashed_user = hashlib.sha256(raw_user.encode()).hexdigest()
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        assert json.loads(request.content)["user"] == hashed_user
+        assert raw_user.encode() not in request.content
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]}
+        )
+
+    vision = MetaVisionAdapter(
+        api_key="fixture-vision-credential",
+        base_url="https://vision.invalid/v1",
+        transport=httpx.MockTransport(respond),
+    )
+    assert vision.review("", webp_with_provenance(), "Review", hashed_user_id=hashed_user) == "OK"
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_worker_correlates_safe_errors_with_opt_in_diagnostics(tmp_path, caplog, interrupted):
+    secret = "fixture-provider-credential"
+    raw_user = str(uuid4())
+    prompt = "private prompt sentinel"
+    response_text = f"provider story sentinel; user={raw_user}; secret={secret}".encode()
+
+    class Interrupted(httpx.SyncByteStream):
+        def __iter__(self):
+            yield response_text
+            raise httpx.RemoteProtocolError("fixture stream interrupted")
+
+    def respond(request):
+        assert request.headers["authorization"] == f"Bearer {secret}"
+        if interrupted:
+            return httpx.Response(200, stream=Interrupted())
+        return httpx.Response(400, json={"error": {"message": response_text.decode()}})
+
+    adapters = build_adapters_from_env()
+    adapters.diagnostics = ProviderDiagnostics(tmp_path / "diagnostics")
+    adapters.image = MetaImageAdapter(
+        api_key=secret,
+        base_url="https://image.invalid/v1",
+        transport=httpx.MockTransport(respond),
+        diagnostics=adapters.diagnostics,
+        max_retries=0,
+    )
+    job_id = str(uuid4())
+    with caplog.at_level("INFO"):
+        response = TestClient(create_app(adapters)).post(
+            "/internal/v1/generate-character-reference",
+            json={
+                "job_id": job_id,
+                "project_id": str(uuid4()),
+                "hashed_user_id": hashlib.sha256(raw_user.encode()).hexdigest(),
+                "character_id": str(uuid4()),
+                "character_name": "Nia",
+                "prompt": prompt,
+                "style": "storybook",
+            },
+        )
+    assert response.status_code >= 400
+    code = response.json()["code"]
+    assert code == ("OUTCOME_UNKNOWN" if interrupted else "UPSTREAM_ERROR")
+    logs = [r.getMessage() for r in caplog.records if r.name == "app.services.worker"]
+    assert len(logs) == 1 and f"job_id={job_id}" in logs[0] and f"code={code}" in logs[0]
+    for forbidden in (secret, prompt, raw_user, "provider story sentinel"):
+        assert forbidden not in caplog.text and forbidden not in response.text
+
+    [file] = (tmp_path / "diagnostics").glob("*.json")
+    record = json.loads(file.read_text())
+    assert record["job_id"] == job_id
+    assert file.stat().st_mode & 0o777 == 0o600
+    assert secret not in file.read_text() and prompt not in file.read_text()
+    if interrupted:
+        assert record["body_saved"] is False and "body" not in record
+        assert raw_user not in file.read_text()
+    else:
+        assert "provider story sentinel" in record["body"]
 
 
 def test_multicall_script_job_reports_all_observed_provider_usage(tmp_path):

@@ -13,7 +13,7 @@ Budget and Pricing Rules (Owner Decisions 2026-11-02):
 - Pricing basis (Meta Model API published pricing, Standard Mode, https://api.meta.ai):
   * muse-spark-1.3 input tokens:  $1.25 per 1,000,000 tokens ($0.00000125 / token)
   * muse-spark-1.3 output tokens: $4.25 per 1,000,000 tokens ($0.00000425 / token)
-  * muse-image-1.0 image calls:   $0.01 flat per image generated (docs/META_SWAP.md Section 4.5)
+  * muse-image-1.0 image calls:   $0.01 flat per image generated
 - Cheapest path first: Text call -> Vision call -> Image call.
 - One call per stage, no retries (max_retries=0) or fallback calls.
 - Stages continue independently after failures; auth/configuration and budget aborts stop all calls.

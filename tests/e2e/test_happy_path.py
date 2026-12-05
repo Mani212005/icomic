@@ -39,10 +39,7 @@ def test_complete_comic_lifecycle_e2e(api_client: httpx.Client) -> None:
     # -------------------------------------------------------------------------
     project_payload = {
         "title": "The Quantum Detective",
-        "original_script": (
-            "Chapter 1: The neon rain fell over Sector 7. Jax ignited his cyber-pipe and scanned the alleys. "
-            "Chapter 2: The syndicate mainframe erupted in sparks as Maya breached the airlock."
-        ),
+        "original_script": "Initial editor draft.",
         "art_style": "cyberpunk-noir",
         "chapter_count": 2,
     }
@@ -56,11 +53,24 @@ def test_complete_comic_lifecycle_e2e(api_client: httpx.Client) -> None:
     # -------------------------------------------------------------------------
     # 3. Submit Script / Analyse
     # -------------------------------------------------------------------------
-    analyze_res = api_client.post(f"/api/v1/projects/{project_id}/analyze")
+    script = (
+        "  # Chapter 1: The neon rain fell over Sector 7. Jax scanned the alleys.\r\n\r\n"
+        "# Chapter 2: The syndicate mainframe erupted as Maya breached the airlock.\r\n"
+    )
+    project_route = f"/api/v1/projects/{project_id}"
+    saved = api_client.patch(project_route, json={"original_script": script})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["project"]["original_script"] == script
+    analyze_res = api_client.post(project_route + "/analyze")
     assert analyze_res.status_code == 202, f"Script analysis failed: {analyze_res.text}"
     analyze_data = analyze_res.json()
-    assert "character_profiles" in analyze_data, "Expected character profiles in analysis response"
-    assert isinstance(analyze_data.get("warnings"), list), "Expected a warnings list in analysis response"
+    assert "character_profiles" in analyze_data, (
+        "Expected character profiles in analysis response"
+    )
+    assert isinstance(analyze_data.get("warnings"), list), (
+        "Expected a warnings list in analysis response"
+    )
+    assert api_client.get(project_route).json()["project"]["original_script"] == script
 
     # -------------------------------------------------------------------------
     # 4. Approve Characters
@@ -74,30 +84,42 @@ def test_complete_comic_lifecycle_e2e(api_client: httpx.Client) -> None:
         char_id = char["id"]
         # Generate reference turnaround image
         ref_res = api_client.post(f"/api/v1/characters/{char_id}/reference-image")
-        assert ref_res.status_code == 202, f"Generate reference image failed: {ref_res.text}"
+        assert ref_res.status_code == 202, (
+            f"Generate reference image failed: {ref_res.text}"
+        )
 
         # Approve character reference
         app_char_res = api_client.post(f"/api/v1/characters/{char_id}/approve")
-        assert app_char_res.status_code == 200, f"Approve character failed: {app_char_res.text}"
+        assert app_char_res.status_code == 200, (
+            f"Approve character failed: {app_char_res.text}"
+        )
 
     # -------------------------------------------------------------------------
     # 5. Generate and Approve Chapter Outline
     # -------------------------------------------------------------------------
     chapters_res = api_client.post(f"/api/v1/projects/{project_id}/chapters")
-    assert chapters_res.status_code == 200, f"Generate chapters failed: {chapters_res.text}"
+    assert chapters_res.status_code == 200, (
+        f"Generate chapters failed: {chapters_res.text}"
+    )
     chapters = chapters_res.json().get("chapters", [])
     assert len(chapters) > 0, "Expected at least one chapter generated"
     for chapter in chapters:
         assert chapter["important_events"], "Expected the outline's events to be kept"
         assert chapter["character_names"], "Expected the outline's cast to be kept"
         assert chapter["ending"], "Expected the outline's ending to be kept"
-    listed = api_client.get(f"/api/v1/projects/{project_id}/chapters").json()["chapters"]
-    assert [c["important_events"] for c in listed] == [c["important_events"] for c in chapters]
+    listed = api_client.get(f"/api/v1/projects/{project_id}/chapters").json()[
+        "chapters"
+    ]
+    assert [c["important_events"] for c in listed] == [
+        c["important_events"] for c in chapters
+    ]
 
     for chapter in chapters:
         chap_id = chapter["id"]
         app_chap_res = api_client.post(f"/api/v1/chapters/{chap_id}/approve")
-        assert app_chap_res.status_code == 200, f"Approve chapter failed: {app_chap_res.text}"
+        assert app_chap_res.status_code == 200, (
+            f"Approve chapter failed: {app_chap_res.text}"
+        )
 
     target_chapter_id = chapters[0]["id"]
 
@@ -122,25 +144,33 @@ def test_complete_comic_lifecycle_e2e(api_client: httpx.Client) -> None:
     # 7. Draft Sketches
     # -------------------------------------------------------------------------
     draft_res = api_client.post(f"/api/v1/pages/{target_page_id}/draft")
-    assert draft_res.status_code == 202, f"Generate draft sketch failed: {draft_res.text}"
+    assert draft_res.status_code == 202, (
+        f"Generate draft sketch failed: {draft_res.text}"
+    )
 
     # -------------------------------------------------------------------------
     # 8. Approve Drafts
     # -------------------------------------------------------------------------
     app_draft_res = api_client.post(f"/api/v1/pages/{target_page_id}/draft/approve")
-    assert app_draft_res.status_code == 200, f"Approve draft sketch failed: {app_draft_res.text}"
+    assert app_draft_res.status_code == 200, (
+        f"Approve draft sketch failed: {app_draft_res.text}"
+    )
 
     # -------------------------------------------------------------------------
     # 9. Finished painted page: the only final route
     # -------------------------------------------------------------------------
     line_res = api_client.post(f"/api/v1/pages/{target_page_id}/line-art")
-    assert line_res.status_code == 202, f"Generate finished page failed: {line_res.text}"
+    assert line_res.status_code == 202, (
+        f"Generate finished page failed: {line_res.text}"
+    )
 
     # -------------------------------------------------------------------------
     # 10. Approve the finished page
     # -------------------------------------------------------------------------
     app_line_res = api_client.post(f"/api/v1/pages/{target_page_id}/line-art/approve")
-    assert app_line_res.status_code == 200, f"Approve finished page failed: {app_line_res.text}"
+    assert app_line_res.status_code == 200, (
+        f"Approve finished page failed: {app_line_res.text}"
+    )
 
     # -------------------------------------------------------------------------
     # 11. The retired Ink route answers the normal 404
@@ -152,7 +182,9 @@ def test_complete_comic_lifecycle_e2e(api_client: httpx.Client) -> None:
         ("POST", "colour/approve"),
     ):
         retired = api_client.request(method, f"/api/v1/pages/{target_page_id}/{path}")
-        assert retired.status_code == 404, f"{method} {path} should be retired: {retired.text}"
+        assert retired.status_code == 404, (
+            f"{method} {path} should be retired: {retired.text}"
+        )
 
     # -------------------------------------------------------------------------
     # 12. Export Project
@@ -164,14 +196,18 @@ def test_complete_comic_lifecycle_e2e(api_client: httpx.Client) -> None:
     assert export_id, "Expected export id in response"
 
     get_export_res = api_client.get(f"/api/v1/exports/{export_id}")
-    assert get_export_res.status_code == 200, f"Get export failed: {get_export_res.text}"
+    assert get_export_res.status_code == 200, (
+        f"Get export failed: {get_export_res.text}"
+    )
     assert get_export_res.json()["export"]["status"] == "completed"
 
     # -------------------------------------------------------------------------
     # 13. Download PDF through Go Download Endpoint
     # -------------------------------------------------------------------------
     download_res = api_client.get(f"/api/v1/exports/{export_id}/download")
-    assert download_res.status_code == 200, f"Download export failed: {download_res.text}"
+    assert download_res.status_code == 200, (
+        f"Download export failed: {download_res.text}"
+    )
     content_type = download_res.headers.get("Content-Type", "")
     assert "application/pdf" in content_type, (
         f"Expected application/pdf content type, got '{content_type}'"

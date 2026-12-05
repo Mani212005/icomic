@@ -9,6 +9,7 @@ Makefile does not define.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -60,9 +61,66 @@ def make_targets_of(makefile: str) -> set[str]:
     return set(re.findall(r"^([a-z][\w-]*):", makefile, re.M))
 
 
+def read_toolchains(root: Path) -> dict[str, str]:
+    def match(path, pattern):
+        result = re.search(pattern, (root / path).read_text(), re.M)
+        if result is None:
+            raise ValueError(f"Cannot derive a toolchain version from {path}")
+        return result[1]
+
+    go = match("backend/go.mod", r"^go (\d+\.\d+)(?:\.\d+)?$")
+    python = match("ai/pyproject.toml", r'^requires-python\s*=\s*">=(\d+\.\d+)"$')
+    locked_python = match("ai/uv.lock", r'^requires-python\s*=\s*">=(\d+\.\d+)"$')
+    if python != locked_python:
+        raise ValueError("ai/uv.lock and ai/pyproject.toml disagree on the Python floor")
+    for path, pattern, version in (
+        ("backend/Dockerfile", r"^FROM golang:(\d+\.\d+)", go),
+        ("ai/Dockerfile", r"^FROM python:(\d+\.\d+)", python),
+    ):
+        if match(path, pattern) != version:
+            raise ValueError(f"{path} does not use the source package's toolchain version {version}")
+
+    # The private frontend package currently leaves engines unset. Its image
+    # records the production Node major, and npm checks the locked engines in CI.
+    package = json.loads((root / "frontend/package.json").read_text())
+    node = match("frontend/Dockerfile", r"^FROM node:(\d+)")
+    declared_node = re.fullmatch(r"(\d+)(?:\.x)?", package.get("engines", {}).get("node", ""))
+    if declared_node and declared_node[1] != node:
+        raise ValueError(f"frontend/package.json engines differs from Docker Node {node}")
+    return {"go": go, "python": python, "node": node}
+
+
+def lint_toolchains(name: str, workflow: dict, expected: dict[str, str]) -> list[str]:
+    problems = []
+    for job_id, job in workflow.get("jobs", {}).items():
+        for step in job.get("steps", []):
+            action = (step.get("uses") or "").partition("@")[0]
+            prefix = "actions/setup-"
+            if not action.startswith(prefix):
+                continue
+            language = action.removeprefix(prefix)
+            if language not in expected:
+                continue
+            options = step.get("with", {})
+            if language == "go":
+                valid = options.get("go-version-file") == "backend/go.mod" and "go-version" not in options
+                message = "Go setup must read backend/go.mod through go-version-file"
+            else:
+                valid = str(options.get(f"{language}-version", "")) == expected[language]
+                message = f"{language} setup must use {expected[language]}"
+            if not valid:
+                problems.append(f"{name}: job {job_id}: {message}")
+    return problems
+
+
 def main() -> int:
     targets = make_targets_of((REPO_ROOT / "Makefile").read_text())
     problems = []
+    try:
+        toolchains = read_toolchains(REPO_ROOT)
+    except ValueError as exc:
+        print(f"Workflow toolchain lint failed: {exc}", file=sys.stderr)
+        return 1
     files = sorted((REPO_ROOT / ".github" / "workflows").glob("*.y*ml"))
     if not files:
         problems.append("no workflows found")
@@ -70,6 +128,7 @@ def main() -> int:
         workflow = yaml.safe_load(path.read_text())
         problems += lint_workflow(path.name, workflow, targets)
         problems += lint_gate(path.name, workflow)
+        problems += lint_toolchains(path.name, workflow, toolchains)
     if problems:
         print("Workflow lint failed:", *problems, sep="\n  - ", file=sys.stderr)
         return 1

@@ -1,6 +1,6 @@
 """Replay the long fixture's service calls with recorded provider usage, without network.
 
-Inventory: docs/MULTIPAGE.md and https://github.com/Mani212005/icomic/pull/36.
+Inventory: https://github.com/Mani212005/icomic/pull/36.
 Usage: data/icomic-night-d-live-run/result.md, attempt 3 (2026-11-04).
 Use the exact recorded token pairs rather than rounded dollar estimates. Analysis
 uses 500-word requests; its recorded short-request price is a replay
@@ -23,7 +23,12 @@ from app.adapters.language.fake import FakeLanguageAdapter
 from app.adapters.language.meta import MetaLanguageAdapter
 from app.adapters.language.port import Message
 from app.adapters.storage.fake import FakeStorageAdapter
-from app.costs import calculate_checklist_worst_case
+from app.costs import (
+    GENERATION_POLICIES,
+    PRICE_PER_IMAGE_FLAT_USD,
+    calculate_checklist_worst_case,
+    calculate_token_cost,
+)
 from app.provider_costs import ProviderCostLedger
 from app.services.character import CharacterService
 from app.services.draft import DraftService
@@ -88,6 +93,9 @@ def test_long_fixture_with_recorded_costs_completes_under_shared_cap(
             except (ValueError, KeyError):
                 pass
         counts[operation] += 1
+        stage = {"characters": "analysis"}.get(operation, operation)
+        policy = GENERATION_POLICIES[stage]
+        assert payload["max_tokens"] == policy.answer_tokens + policy.reasoning_reserve
         language_requests.append((messages, payload["max_tokens"]))
         answer = FakeLanguageAdapter().complete(
             "", [Message(role=m["role"], content=m["content"]) for m in messages]
@@ -189,9 +197,10 @@ def test_long_fixture_with_recorded_costs_completes_under_shared_cap(
     assert capsys.readouterr().out.count("COST ALERT:") == bool(regenerations)
     assert report["unpriced_calls"] == 0
     assert report["cumulative_accounted_spend_usd"] + report["third_check_reserve_usd"] < 2
-    assert report["actual_spend_usd"] == pytest.approx(
-        0.50431 if not regenerations else 1.363108, abs=1e-9
+    expected = counts["image"] * PRICE_PER_IMAGE_FLAT_USD + sum(
+        counts[operation] * calculate_token_cost(*usage) for operation, usage in USAGE.items()
     )
+    assert report["actual_spend_usd"] == pytest.approx(expected, abs=1e-9)
     assert counts["moderation"] == (38 + regenerations * 12) * (1 + replays)
     for call in report["calls"]:
         assert call["reserved_cost_usd"] >= call["actual_cost_usd"]

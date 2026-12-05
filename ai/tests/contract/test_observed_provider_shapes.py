@@ -20,9 +20,40 @@ from app.provider_diagnostics import ProviderDiagnostics
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/meta/observed"
 
+FAILED_REPLAYS = [
+    ("analyze-script", "schema_echo", "INVALID_PROVIDER_OUTPUT"),
+    ("analyze-script", "characters_object", "INVALID_PROVIDER_OUTPUT"),
+    ("generate-chapter-outline", "outline_list", "INVALID_PROVIDER_OUTPUT"),
+    ("generate-chapter-outline", "schema_echo", "INVALID_PROVIDER_OUTPUT"),
+    ("generate-panel-text", "schema_echo", "INVALID_PROVIDER_OUTPUT"),
+    ("analyze-script", "empty_length", "INVALID_PROVIDER_OUTPUT"),
+    ("generate-panel-text", "truncated_json", "INVALID_PROVIDER_OUTPUT"),
+    ("generate-panel-text", "invalid_json", "INVALID_PROVIDER_OUTPUT"),
+    ("moderate-prompt", "http_404", "UPSTREAM_ERROR"),
+    ("moderate-prompt", "moderation_length_873", "INVALID_PROVIDER_OUTPUT"),
+    ("generate-panel-text", "http_400", "UPSTREAM_ERROR"),
+    ("generate-character-reference", "invalid_image", "INVALID_PROVIDER_OUTPUT"),
+]
+
+SUCCESSFUL_REPLAYS = [
+    ("moderate-prompt", "moderation"),
+    ("analyze-script", "characters_cached"),
+    ("generate-character-reference", "webp_png_label"),
+]
+
 
 def fixture(name):
     return json.loads((FIXTURES / f"{name}.json").read_text())
+
+
+def test_observed_fixture_registry_matches_the_replay_matrix():
+    declared = {name for _, name, _ in FAILED_REPLAYS}
+    declared.update(name for _, name in SUCCESSFUL_REPLAYS)
+    assert {path.stem for path in FIXTURES.glob("*.json")} == declared
+    for name in declared:
+        record = fixture(name)
+        assert 100 <= record["status"] < 600
+        assert isinstance(record["body"], dict)
 
 
 def wired_replay(tmp_path, name, fake):
@@ -88,23 +119,7 @@ def request_for(operation, image_url):
 
 
 @pytest.mark.parametrize("fake", [False, True], ids=["meta-transport", "fake-replay"])
-@pytest.mark.parametrize(
-    "operation,name,expected",
-    [
-        ("analyze-script", "schema_echo", "INVALID_PROVIDER_OUTPUT"),
-        ("analyze-script", "characters_object", "INVALID_PROVIDER_OUTPUT"),
-        ("generate-chapter-outline", "outline_list", "INVALID_PROVIDER_OUTPUT"),
-        ("generate-chapter-outline", "schema_echo", "INVALID_PROVIDER_OUTPUT"),
-        ("generate-panel-text", "schema_echo", "INVALID_PROVIDER_OUTPUT"),
-        ("analyze-script", "empty_length", "INVALID_PROVIDER_OUTPUT"),
-        ("generate-panel-text", "truncated_json", "INVALID_PROVIDER_OUTPUT"),
-        ("generate-panel-text", "invalid_json", "INVALID_PROVIDER_OUTPUT"),
-        ("moderate-prompt", "http_404", "UPSTREAM_ERROR"),
-        ("moderate-prompt", "moderation_length_873", "INVALID_PROVIDER_OUTPUT"),
-        ("generate-panel-text", "http_400", "UPSTREAM_ERROR"),
-        ("generate-character-reference", "invalid_image", "INVALID_PROVIDER_OUTPUT"),
-    ],
-)
+@pytest.mark.parametrize("operation,name,expected", FAILED_REPLAYS)
 def test_failed_shapes_stop_retain_usage_and_do_not_publish(
     tmp_path, operation, name, expected, fake
 ):
@@ -145,14 +160,7 @@ def test_failed_shapes_stop_retain_usage_and_do_not_publish(
 
 
 @pytest.mark.parametrize("fake", [False, True])
-@pytest.mark.parametrize(
-    "operation,name",
-    [
-        ("moderate-prompt", "moderation"),
-        ("analyze-script", "characters_cached"),
-        ("generate-character-reference", "webp_png_label"),
-    ],
-)
+@pytest.mark.parametrize("operation,name", SUCCESSFUL_REPLAYS)
 def test_valid_observed_shapes_are_preserved(tmp_path, operation, name, fake):
     adapters, calls, image_url = wired_replay(tmp_path, name, fake)
     client = TestClient(create_app(adapters))

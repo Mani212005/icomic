@@ -114,7 +114,7 @@ func (p *PostgresRepository) ApproveStage(ctx context.Context, a *domain.StageAp
 	return tx.Commit()
 }
 
-// SavePanelEdit persists a panel edit and stales every page holding it in one commit (SPEC 3.5, 3.6).
+// SavePanelEdit persists a panel edit and stales every page holding it in one commit.
 func (m *InMemoryRepository) SavePanelEdit(_ context.Context, pan *domain.Panel, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -164,7 +164,7 @@ func (p *PostgresRepository) SavePanelEdit(ctx context.Context, pan *domain.Pane
 }
 
 // ReassignPanels places panelIDs on a page, moving them off any sibling page, validated and applied as one
-// unit (SPEC 3.5.1). It returns the IDs of the pages whose allocation changed; their approvals are staled and
+// unit. It returns the IDs of the pages whose allocation changed; their approvals are staled and
 // their panels touched so earlier art can no longer be reapproved as current. Panels are renumbered in reading
 // order with the same transaction (panel_layout.go).
 func (m *InMemoryRepository) ReassignPanels(_ context.Context, pageID string, panelIDs []string, maxPerPage int, now time.Time) ([]string, error) {

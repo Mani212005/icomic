@@ -6,6 +6,9 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 
+import pytest
+import yaml
+from fastapi.openapi.utils import get_openapi
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -26,6 +29,62 @@ from tests.image_fixtures import image_bytes
 
 app = create_app()
 client = TestClient(app)
+
+
+def test_internal_operations_match_their_served_methods_and_required_fields():
+    spec_path = Path(__file__).resolve().parents[3] / "contracts/openapi/ai-service.yaml"
+    spec = yaml.safe_load(spec_path.read_text())
+
+    def internal_path(path):
+        return path.startswith("/internal/v1/") or path in {"/healthz", "/readyz"}
+
+    runtime = get_openapi(
+        title=app.title,
+        version=app.version,
+        routes=[route for route in app.routes if internal_path(route.path)],
+    )
+    defaulted_fields = {"/internal/v1/assemble-pdf": {"include_ai_disclosure", "page_size"}}
+    assert {path for path in runtime["paths"] if internal_path(path)} == {
+        path for path in spec["paths"] if internal_path(path)
+    }
+    for path, operations in spec["paths"].items():
+        if not internal_path(path):
+            continue
+        served = runtime["paths"][path]
+        assert set(served) == set(operations), path
+        for method, op in operations.items():
+            declared_success = {code for code in op["responses"] if code.startswith("2")}
+            runtime_success = {code for code in served[method]["responses"] if code.startswith("2")}
+            assert runtime_success == declared_success, (method, path)
+            if "requestBody" not in op:
+                continue
+            contract_ref = op["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+            runtime_ref = served[method]["requestBody"]["content"]["application/json"]["schema"][
+                "$ref"
+            ]
+            contract_fields = spec["components"]["schemas"][contract_ref.rsplit("/", 1)[1]]
+            runtime_fields = runtime["components"]["schemas"][runtime_ref.rsplit("/", 1)[1]]
+            required_runtime = set(runtime_fields.get("required", []))
+            required_contract = set(contract_fields.get("required", []))
+            assert required_runtime <= required_contract, (method, path)
+            assert required_contract - required_runtime == defaulted_fields.get(path, set()), (
+                method,
+                path,
+            )
+
+
+@pytest.mark.parametrize(
+    "path", ["/internal/v1/layout-lettering", "/internal/v1/provider-spend", "/readyz"]
+)
+def test_local_boundary_exceptions_do_not_enqueue_provider_jobs(path):
+    queue = app.state.adapters.queue
+    before = queue.get_job("generation", "boundary-nonpaid-probe")
+    if path.endswith("layout-lettering"):
+        # Validation must reject a missing page layout without touching the paid queue.
+        assert client.post(path, json={"job_id": "boundary-nonpaid-probe"}).status_code == 400
+    else:
+        assert client.get(path).status_code == 200
+    assert queue.get_job("generation", "boundary-nonpaid-probe") == before
 
 
 def test_healthz():

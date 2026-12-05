@@ -18,6 +18,49 @@ from comic_e2e import CostGuard, live_authorization_error, parse_args
 
 
 class TestHermeticGuard(unittest.TestCase):
+    def test_service_import_boundary_resolves_relative_imports_and_aliases(self):
+        path = Path("ai/app/services/lettering/subjects.py")
+        source = (
+            "from ...adapters.vision.port import VisionPort\n"
+            "from ...adapters.meta_http import MetaAPIError\n"
+            "from ...adapters.vision import meta as provider\n"
+            "from urllib import request\n"
+            "from app import adapters\n"
+        )
+        violations = check_hermetic.check_python_boundaries(path, path, source)
+        self.assertEqual(
+            sorted((issue.line_number, issue.rule) for issue in violations),
+            [(3, "ADAPTER_WIRING_IMPORT"), (4, "SERVICE_NETWORK_IMPORT"),
+             (5, "ADAPTER_WIRING_IMPORT")],
+        )
+
+    def test_workflows_cannot_borrow_secrets_or_open_external_egress(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / ".github" / "workflows" / "check.yml"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "    run: curl http://127.0.0.1:9000/readyz\n"
+                "    run: curl https://outside.invalid/readyz\n"
+                "    env: ${{ secrets['PRIVATE'] }}\n"
+            )
+            self.assertEqual(
+                [(issue.line_number, issue.rule) for issue in check_file(path)],
+                [(2, "NO_WORKFLOW_EGRESS"), (3, "NO_WORKFLOW_SECRETS")],
+            )
+
+    def test_browser_bundle_scan_checks_names_values_and_missing_artifacts(self):
+        sentinel = "synthetic-private-config"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            asset = directory / "index.html"
+            with patch("sys.stderr"):
+                self.assertEqual(check_hermetic.check_browser_bundle(directory, sentinel), 1)
+                for secret in ("DATABASE_URL", sentinel):
+                    asset.write_text(secret)
+                    self.assertEqual(check_hermetic.check_browser_bundle(directory, sentinel), 1)
+            asset.write_text("<title>Icomic</title>")
+            self.assertEqual(check_hermetic.check_browser_bundle(directory, sentinel), 0)
+
     def test_comic_artifact_directory_is_configurable(self):
         args = parse_args(["--artifact-dir", "/tmp/icomic-fake-proof"])
         self.assertEqual(args.artifact_dir, Path("/tmp/icomic-fake-proof"))

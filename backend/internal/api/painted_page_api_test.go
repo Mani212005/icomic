@@ -3,8 +3,10 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -107,6 +109,9 @@ func TestGeneratePaintedPage_VariantsAndGates(t *testing.T) {
 	var lastDraftURL *string
 	var lastVariant gen.GeneratePaintedPageRequestVariant
 	fake.GeneratePaintedPageFunc = func(ctx context.Context, req gen.GeneratePaintedPageRequest) (*gen.GeneratePaintedPageResponse, error) {
+		if want := fmt.Sprintf("%x", sha256.Sum256([]byte("owner"))); req.HashedUserID != want {
+			t.Errorf("provider request user attribution: got %q, want SHA-256 digest", req.HashedUserID)
+		}
 		lastDraftURL = req.DraftImageURL
 		lastVariant = req.Variant
 		variantStr := string(req.Variant)
@@ -134,17 +139,22 @@ func TestGeneratePaintedPage_VariantsAndGates(t *testing.T) {
 		t.Fatalf("expected draft-conditioned variant, got: %v", lastVariant)
 	}
 
-	// 2. Draft-conditioned variant fails if draft approval is missing/stale
+	// 2. An editor change makes the existing composition approval stale.
 	pg, _ := repo.GetPage(context.Background(), pageID)
-	pg.DraftApprovedAt = nil
-	_ = repo.UpdatePage(context.Background(), pg)
-
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/pages/"+pageID+"/painted-page", bytes.NewReader(body))
-	req.Header.Set("X-User-ID", "owner")
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/panels/"+pg.PanelIDs[0],
+		strings.NewReader(`{"scene_description":"A different arrangement on the cliffs"}`))
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("draft-conditioned without approved draft should fail, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("editing the source panel returned %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, alias := range []string{"painted-page", "line-art"} {
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/pages/"+pageID+"/"+alias, bytes.NewReader(body))
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s used stale draft approval: %d %s", alias, rec.Code, rec.Body.String())
+		}
 	}
 
 	// 3. Direct-from-brief variant succeeds even without draft approval

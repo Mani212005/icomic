@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
@@ -55,7 +56,8 @@ def test_unrelated_stories_produce_different_image_requests():
     assert calls[0]["prompt"] != calls[1]["prompt"]
 
 
-def test_ordered_panels_identity_and_reference_bytes_reach_image_wire():
+@pytest.mark.parametrize("named", [False, True], ids=["legacy-only", "mixed-named-legacy"])
+def test_ordered_panels_identity_and_reference_bytes_reach_image_wire(named):
     stage = "draft-sketch"
     """Exercise endpoint, shared brief, real adapter and wire builder on mock HTTP."""
     import base64
@@ -89,6 +91,9 @@ def test_ordered_panels_identity_and_reference_bytes_reach_image_wire():
         image_bytes("89504e470d0a1a0a6472616674"),
         image_bytes("89504e470d0a1a0a4e6961"),
         image_bytes("89504e470d0a1a0a62697264"),
+        image_bytes("offscreen-sol"),
+        image_bytes("alias-ni"),
+        image_bytes("legacy-only"),
     ]
     urls = [storage.put(f"ref{i}.png", content, "image/png") for i, content in enumerate(contents)]
     panels = [
@@ -97,8 +102,8 @@ def test_ordered_panels_identity_and_reference_bytes_reach_image_wire():
             "scene_description": f"Beat {number}: Nia and the brass bird",
             "character_actions": f"Action {number}",
             "camera_angle": f"Framing {number}",
-            "background": f"Background {number}",
-            "dialogue": "Éclaire le bateau!" if number == 9 else "",
+            "background": f"Background {number} mentions off-screen Sol",
+            "dialogue": "Éclaire le bateau! Ask Sol." if number == 9 else "",
             "narration": f"Context {number}",
             "image_prompt": f"Material and light {number}",
         }
@@ -119,6 +124,20 @@ def test_ordered_panels_identity_and_reference_bytes_reach_image_wire():
             "visual_attributes": {"signature_prop": "warm glowing wings"},
             "reference_image_url": urls[2],
         },
+        {
+            "character_id": "offscreen",
+            "name": "Sol",
+            "description": "Mentioned outside visual selection fields",
+            "visual_attributes": {},
+            "reference_image_url": urls[3],
+        },
+        {
+            "character_id": "prefix",
+            "name": "Ni",
+            "description": "Shares a prefix with Nia",
+            "visual_attributes": {},
+            "reference_image_url": urls[4],
+        },
     ]
     payload = {
         "job_id": str(uuid4()),
@@ -129,9 +148,8 @@ def test_ordered_panels_identity_and_reference_bytes_reach_image_wire():
         "style": "classic-comic",
         "draft_image_url": urls[0],
         "panels": panels,
-        "character_identities": identities,
-        # Old/new callers may send both. Do not attach duplicate reference images.
-        "character_reference_image_urls": urls[1:],
+        "character_identities": identities if named else [],
+        "character_reference_image_urls": [*urls[1:3], urls[5]],
     }
     with TestClient(app) as client:
         response = client.post(f"/internal/v1/generate-{stage}", json=payload)
@@ -140,7 +158,7 @@ def test_ordered_panels_identity_and_reference_bytes_reach_image_wire():
     wire = captured[0]
     assert set(wire) == {"model", "input", "user"}
     parts = wire["input"][0]["content"]
-    expected_images = contents[1:]
+    expected_images = contents[1:3] if named else [*contents[1:3], contents[5]]
     assert [
         base64.b64decode(part["image_url"].split(",")[1]) for part in parts[:-1]
     ] == expected_images
@@ -153,10 +171,13 @@ def test_ordered_panels_identity_and_reference_bytes_reach_image_wire():
     assert [ref["sha256"] for ref in refs] == [
         hashlib.sha256(image).hexdigest() for image in expected_images
     ]
-    for ref, identity in zip(refs[-2:], identities, strict=True):
-        assert ref["name"] == identity["name"]
-        assert ref["visual_attributes"] == identity["visual_attributes"]
-        assert ref["source_url"] == identity["reference_image_url"]
+    if named:
+        for ref, identity in zip(refs, identities[:2], strict=True):
+            assert ref["name"] == identity["name"]
+            assert ref["visual_attributes"] == identity["visual_attributes"]
+            assert ref["source_url"] == identity["reference_image_url"]
+    else:
+        assert all("name" not in ref for ref in refs)
     assert "Dialogue values contain only the spoken words" in brief["dialogue_policy"]
     assert (
         "Never write a speaker's name or a speaker label inside a bubble"

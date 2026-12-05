@@ -74,6 +74,8 @@ def test_real_provider_page_is_clean_before_storage_and_export(stage, monkeypatc
     assert adapter.result.image_bytes == source
     assert storage.get(url.removesuffix(".png") + "_raw.png") == source
     assert "isolated-margin-lettering" in caplog.text
+    assert "fixture-user" not in caplog.text
+    assert "draft.png" not in caplog.text
 
     pdf_url, preserved, count, _ = PdfAssemblyService(storage).assemble_pdf(
         "fixture-project",

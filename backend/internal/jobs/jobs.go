@@ -14,7 +14,7 @@ import (
 	"icomic/backend/internal/domain"
 )
 
-// Lifecycle statuses for generation jobs (SPEC 8.3, 8.5, ARCHITECTURE 5.1).
+// Lifecycle statuses for generation jobs.
 const (
 	StatusPending   = "pending"
 	StatusRunning   = "running"
@@ -49,7 +49,7 @@ type CreateJobRequest struct {
 	Envelope *db.GenerationEnvelope
 }
 
-// JobService defines generation job lifecycle management (SPEC 8.3, 8.5, ARCHITECTURE 5).
+// JobService defines generation job lifecycle management.
 // Exported methods are kept strictly backward compatible.
 type JobService interface {
 	CreateJob(ctx context.Context, req CreateJobRequest) (*domain.GenerationJob, bool, error)

@@ -49,6 +49,24 @@ test('active mark, favicon, and app icon are the Drawing Ink sources', () => {
   }
 });
 
+test('active mark, icon and web manifest use the theme palette and shared drawing paths', () => {
+  const theme = readFileSync(path.join(root, 'src/lib/design/theme.css'), 'utf8');
+  const values = Object.fromEntries([...theme.matchAll(/--brand-([\w-]+):\s*(#[0-9a-f]{6});/gi)]
+    .map(([, name, hex]) => [name, hex.toUpperCase()]));
+  const mark = readFileSync(path.join(staticDir, 'brand/mark.svg'), 'utf8');
+  const icon = readFileSync(path.join(staticDir, 'brand/app-icon.svg'), 'utf8');
+  for (const token of ['primary', 'surface', 'ink', 'accent']) {
+    assert.ok(values[token] && mark.includes(values[token]), `Active mark is missing --brand-${token}`);
+  }
+  const paths = (svg) => [...svg.matchAll(/<path d="([^"]+)"/g)].map(([, geometry]) => geometry);
+  assert.ok(paths(mark).length > 0);
+  assert.deepEqual(paths(icon), paths(mark));
+  const manifest = JSON.parse(readFileSync(path.join(staticDir, 'site.webmanifest'), 'utf8'));
+  assert.equal(manifest.background_color, values.paper);
+  assert.equal(manifest.theme_color, values.paper);
+  assert.match(icon, new RegExp(`<rect[^>]*fill="${values.paper}"`));
+});
+
 test('brand SVG concepts stay valid, self-contained, and under the size budget', () => {
   const brandDir = path.join(repo, 'docs/assets/brand');
   const files = readdirSync(brandDir).filter((name) => name.endsWith('.svg'));

@@ -1,6 +1,9 @@
 """Page-art layout regression tests for PDF export."""
 
+import json
 import re
+import subprocess
+import zipfile
 import zlib
 from hashlib import sha256
 from io import BytesIO
@@ -48,6 +51,33 @@ def test_empty_dialogue_does_not_emit_placeholder_section():
     content = pdf_text(pdf)
     assert "PANEL SCRIPT & DIALOGUE" not in content
     assert "Visual storytelling panel - dialogue integrated in artwork." not in content
+
+
+@pytest.mark.parametrize("page_size", ["A4", "US_Letter", "Custom_Comic"])
+def test_cover_ink_curve_keeps_its_geometry_and_theme_color(page_size):
+    pdf = PdfWriter(page_size).build_pdf(
+        project_id="brand-layout",
+        title="Brand fixture",
+        include_ai_disclosure=False,
+        pages_data=[{"image_bytes": placeholder_png(32, 48), "page_number": 1}],
+    )
+    curve = re.search(
+        r"([\d.]+) ([\d.]+) ([\d.]+) RG 2\.5 w 1 J\s+"
+        r"([\d.]+) ([\d.]+) m ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) c S",
+        pdf_text(pdf),
+    )
+    assert curve, "Drawing Ink cover mark must remain a rounded vector stroke"
+    *color, x0, y0, x1, y1, x2, y2, x3, y3 = map(float, curve.groups())
+    theme = Path(__file__).parents[3] / "frontend/src/lib/design/theme.css"
+    primary = re.search(r"--brand-primary:\s*#([0-9a-f]{6})", theme.read_text(), re.IGNORECASE)
+    assert primary
+    assert color == pytest.approx(
+        [channel / 255 for channel in bytes.fromhex(primary[1])], abs=0.005
+    )
+    _, height = PdfWriter.PAGE_DIMENSIONS[page_size]
+    assert [x0, height - y0, x1, height - y1, x2, height - y2, x3, height - y3] == pytest.approx(
+        [31, 67.1, 27, 69.4, 22.5, 70.8, 17, 71.3], abs=0.01
+    )
 
 
 @pytest.mark.parametrize("page_size", ["A4", "US_Letter", "Custom_Comic"])
@@ -99,6 +129,62 @@ def test_export_keeps_rgb_master_pixels_and_original_attachment_bytes():
     # Every page keeps its own provider file as well as the earlier master it was drawn from.
     assert current_art in pdf
     assert original_master in pdf
+
+
+@pytest.mark.parametrize("source_state", ["verified", "modified", "missing", "legacy"])
+def test_export_provenance_preserves_distinct_sources_and_reports_unverified_hashes(source_state):
+    storage = FakeStorageAdapter()
+    service = PdfAssemblyService(storage)
+    working = placeholder_png(28, 40)
+    source = placeholder_png(14, 20) + b"original fixture attachment"
+    raw = source if source_state != "modified" else source + b"changed"
+    working_url = storage.put("pages/working.png", working, "image/png")
+    source_url = working_url.replace("working.png", "provider.png")
+    if source_state != "missing":
+        storage.put("pages/provider.png", raw, "image/png")
+    provenance = (
+        {}
+        if source_state == "legacy"
+        else {
+            "source_hash": sha256(source).hexdigest(),
+            "raw_image_url": source_url,
+        }
+    )
+    pages = [PageExportItem(page_number=1, image_url=working_url, provenance_metadata=provenance)]
+    pdf_args = ("fixture-project", "Provenance fixture", "A4", True, pages)
+    zip_args = ("fixture-project", "Provenance fixture", True, pages)
+    if source_state == "missing":
+        for generate, args in (
+            (service.assemble_pdf, pdf_args),
+            (service.assemble_png_zip, zip_args),
+        ):
+            with pytest.raises(ExportIncompleteError, match="unmodified provider image"):
+                generate(*args)
+        return
+
+    pdf_url, pdf_preserved, _, _ = service.assemble_pdf(*pdf_args)
+    zip_url, zip_preserved, _, _ = service.assemble_png_zip(*zip_args)
+    verified = source_state == "verified"
+    assert pdf_preserved == zip_preserved == verified
+    expected_raw = working if source_state == "legacy" else raw
+    pdf = storage.get(pdf_url)
+    assert expected_raw in pdf
+    assert sha256(expected_raw).hexdigest().encode() in pdf
+    with zipfile.ZipFile(BytesIO(storage.get(zip_url))) as archive:
+        [page] = json.loads(archive.read("manifest.json"))["pages"]
+        assert archive.read(page["source_file"]) == expected_raw
+        assert page["source_sha256"] == sha256(expected_raw).hexdigest()
+        assert page["source_verified"] == verified
+        disclosure = archive.read("DISCLOSURE.txt")
+        if verified:
+            assert page["sha256"] != page["source_sha256"]
+            assert b"does not verify C2PA signatures" in disclosure
+        else:
+            assert b"provenance is incomplete" in disclosure
+            text = subprocess.run(
+                ["pdftotext", "-", "-"], input=pdf, capture_output=True, check=True
+            ).stdout
+            assert b"provenance is incomplete" in b" ".join(text.split())
 
 
 def test_overlay_pdf_finishes_display_image_and_keeps_raw_attachment():

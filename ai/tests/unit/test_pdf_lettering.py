@@ -5,11 +5,13 @@ import re
 import subprocess
 import zipfile
 import zlib
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 
 import numpy as np
 import pytest
+from fontTools.ttLib import TTFont
 from PIL import Image
 
 from app.adapters.storage.fake import FakeStorageAdapter
@@ -90,6 +92,44 @@ def test_finishing_art_leaves_vector_lettering_operators_unchanged():
     raw_pdf, _ = build([page()])
     finished_pdf, _ = build([page(finish_preset="print-heavy", page_id="vector-fixture")])
     assert page_streams(raw_pdf)[1] == page_streams(finished_pdf)[1]
+
+
+@pytest.mark.parametrize(
+    "name,version,source_digest,web_digest",
+    [
+        (
+            "ComicNeue",
+            "comic-neue-v1",
+            "a0ee5a37c8b27c4db0700137d928598b1e23b0089e1546a8961909176b779360",
+            "b7fae5ba9fa81bcc2d61a28c302b5ca984ef26bc2d769bde226a18bae5eca0ca",
+        ),
+        (
+            "NotoSansDevanagari",
+            "noto-devanagari-v1",
+            "e620d3c070ee047593e58540652f102e31ce7860fd0712ddb2782f5a1c24e2b9",
+            "7dbd87cab5250fccb2297bc63fcb1e4a0bc3490812cabcc5b04b601834d00779",
+        ),
+    ],
+)
+def test_renderer_and_browser_font_bundles_lock_the_same_glyphs(
+    name, version, source_digest, web_digest
+):
+    root = FIXTURES.parents[3]
+    source = root / "ai/app/services/lettering/fonts"
+    browser = root / "frontend/static/fonts"
+    ttf, woff = source / f"{name}-Regular.ttf", browser / f"{version}.woff"
+    for path, digest in ((ttf, source_digest), (woff, web_digest)):
+        assert 1024 < path.stat().st_size < 1_000_000
+        assert sha256(path.read_bytes()).hexdigest() == digest
+    license_name = f"{name}-OFL.txt"
+    license_bytes = (source / license_name).read_bytes()
+    assert b"SIL OPEN FONT LICENSE" in license_bytes
+    assert (browser / license_name).read_bytes() == license_bytes
+    with TTFont(ttf) as source_font, TTFont(woff) as web_font:
+        assert source_font.getGlyphOrder() == web_font.getGlyphOrder()
+        assert source_font.getBestCmap() == web_font.getBestCmap()
+        assert source_font["hmtx"].metrics == web_font["hmtx"].metrics
+        assert source_font["head"].unitsPerEm == web_font["head"].unitsPerEm
 
 
 @pytest.mark.parametrize("name", ["unicode-latin", "unicode-devanagari"])

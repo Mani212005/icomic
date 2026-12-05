@@ -14,7 +14,7 @@ func ValidFinishPreset(preset string) bool {
 	}
 }
 
-// User represents a system user (SPEC 9). Guests have no email or password hash.
+// User represents a system user. Guests have no email or password hash.
 type User struct {
 	ID           string      `json:"id"`
 	Email        string      `json:"email"`
@@ -25,7 +25,7 @@ type User struct {
 	UpdatedAt    time.Time   `json:"updated_at"`
 }
 
-// Plan represents an access entitlement tier (SPEC 9, 11.5).
+// Plan represents an access entitlement tier.
 type Plan struct {
 	ID           string                 `json:"id"`
 	Name         string                 `json:"name"`
@@ -33,7 +33,7 @@ type Plan struct {
 	CreatedAt    time.Time              `json:"created_at"`
 }
 
-// Project represents a user comic book creation project (SPEC 9).
+// Project represents a user comic book creation project.
 type Project struct {
 	LetteringMode        string    `json:"lettering_mode"`
 	FinishPreset         string    `json:"finish_preset"`
@@ -49,7 +49,7 @@ type Project struct {
 	UpdatedAt            time.Time `json:"updated_at"`
 }
 
-// Chapter represents a chapter within a project (SPEC 9).
+// Chapter represents a chapter within a project.
 type Chapter struct {
 	ID            string `json:"id"`
 	ProjectID     string `json:"project_id"`
@@ -75,7 +75,7 @@ func (c *Chapter) EnsureOutlineLists() {
 	}
 }
 
-// Character represents an extracted character profile and reference image (SPEC 9).
+// Character represents an extracted character profile and reference image.
 type Character struct {
 	ID                  string                 `json:"id"`
 	ProjectID           string                 `json:"project_id"`
@@ -88,7 +88,7 @@ type Character struct {
 	UpdatedAt           time.Time              `json:"updated_at"`
 }
 
-// Panel represents a comic panel description and text (SPEC 9).
+// Panel represents a comic panel description and text.
 type Panel struct {
 	ID               string    `json:"id"`
 	ChapterID        string    `json:"chapter_id"`
@@ -104,7 +104,7 @@ type Panel struct {
 	UpdatedAt        time.Time `json:"updated_at"`
 }
 
-// Page represents a partitioned page containing ordered panels (SPEC 3.5.1, 9).
+// Page represents a partitioned page containing ordered panels.
 type Page struct {
 	// Mode is fixed at creation; empty old in-memory records also mean baked.
 	LetteringMode         string          `json:"lettering_mode"`
@@ -129,7 +129,7 @@ type Page struct {
 	UpdatedAt             time.Time       `json:"updated_at"`
 }
 
-// StageApproval records an explicit user approval gate (SPEC 9, ARCHITECTURE 5.3).
+// StageApproval records an explicit user approval gate.
 type StageApproval struct {
 	ID                       string    `json:"id"`
 	ProjectID                string    `json:"project_id"`
@@ -140,7 +140,7 @@ type StageApproval struct {
 	CreditEstimateAtApproval float64   `json:"credit_estimate_at_approval"`
 }
 
-// GenerationJob represents an AI execution job (SPEC 9, ARCHITECTURE 5).
+// GenerationJob represents an AI execution job.
 type GenerationJob struct {
 	EntityID       string     `json:"entity_id,omitempty"`
 	ID             string     `json:"id"`
@@ -159,7 +159,7 @@ type GenerationJob struct {
 	CompletedAt    *time.Time `json:"completed_at,omitempty"`
 }
 
-// CreditLedger records transactional debits, refunds, and adjustments (SPEC 9, ARCHITECTURE 5.1).
+// CreditLedger records transactional debits, refunds, and adjustments.
 type CreditLedger struct {
 	ID              string    `json:"id"`
 	UserID          string    `json:"user_id"`
@@ -171,7 +171,7 @@ type CreditLedger struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
-// Export represents an assembled downloadable publication (SPEC 9, 10).
+// Export represents an assembled downloadable publication.
 type Export struct {
 	ID                          string    `json:"id"`
 	ProjectID                   string    `json:"project_id"`
@@ -182,7 +182,7 @@ type Export struct {
 	CreatedAt                   time.Time `json:"created_at"`
 }
 
-// CostEstimate itemizes estimated credits and costs before generation (SPEC 5.2).
+// CostEstimate itemizes estimated credits and costs before generation.
 type CostEstimate struct {
 	StageName       string   `json:"stage_name"`
 	ImageCount      int      `json:"image_count"`

@@ -3,11 +3,18 @@
 OAPI_CODEGEN_VERSION := v2.6.0
 DATAMODEL_CODEGEN_VERSION := 0.89.0
 RUFF_VERSION := 0.17.3
+PYRIGHT_VERSION := 1.1.407
+OASDIFF_VERSION := v1.11.7
+ACTIONLINT_VERSION := v1.7.10
+PYRIGHT ?= npm exec --offline --yes --package=pyright@$(PYRIGHT_VERSION) -- pyright
+BROWSER_SENTINEL := icomic-private-build-sentinel-71f18b
 GO_BIN_DIR := $(shell go env GOBIN)
 ifeq ($(GO_BIN_DIR),)
 GO_BIN_DIR := $(shell go env GOPATH)/bin
 endif
 OAPI_CODEGEN := $(GO_BIN_DIR)/oapi-codegen
+OASDIFF ?= $(GO_BIN_DIR)/oasdiff
+ACTIONLINT ?= $(GO_BIN_DIR)/actionlint
 OPENAPI_SPEC := contracts/openapi/ai-service.yaml
 DATAMODEL_CODEGEN_ARGS := --input $(OPENAPI_SPEC) --input-file-type openapi --output-model-type pydantic_v2.BaseModel --target-python-version 3.10 --use-default --field-constraints --use-schema-description --strict-nullable --enum-field-as-literal all --disable-timestamp --formatters ruff-format ruff-check
 
@@ -19,6 +26,19 @@ guard-hermetic:
 	python3 scripts/check_hermetic.py
 	python3 scripts/check_generated_test.py
 	python3 scripts/check_compose_test.py
+
+.PHONY: install-pyright check-adapter-types check-browser-bundle
+install-pyright:
+	npm exec --yes --package=pyright@$(PYRIGHT_VERSION) -- pyright --version
+
+check-adapter-types:
+	$(PYRIGHT) --project ai/pyrightconfig.json
+
+check-browser-bundle:
+	META_API_KEY=$(BROWSER_SENTINEL) DATABASE_URL=$(BROWSER_SENTINEL) REDIS_URL=$(BROWSER_SENTINEL) \
+	  MEDIA_SIGNING_SECRET=$(BROWSER_SENTINEL) PROVIDER_SPEND_CAP_USD=$(BROWSER_SENTINEL) \
+	  $(MAKE) build-frontend
+	python3 scripts/check_hermetic.py --browser-bundle frontend/build --sentinel $(BROWSER_SENTINEL)
 
 install-contract-codegen:
 	go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION)
@@ -39,13 +59,29 @@ check-compose:
 	python3 scripts/check_compose_test.py
 	python3 scripts/check_compose.py
 
+.PHONY: test-backup-restore
+test-backup-restore:
+	python3 scripts/backup_restore_smoke.py
+
 # Needs PyYAML (contracts/requirements.txt). CI job: contracts.
+.PHONY: install-actionlint
+install-actionlint:
+	go install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
+
 lint-workflows:
 	python3 scripts/check_workflows_test.py
 	python3 scripts/check_workflows.py
+	$(ACTIONLINT)
 
 test-contracts:
 	uv run --with-requirements contracts/requirements.txt python3 contracts/validate_test.py
+
+.PHONY: install-oasdiff test-contract-compatibility
+install-oasdiff:
+	go install github.com/oasdiff/oasdiff@$(OASDIFF_VERSION)
+
+test-contract-compatibility:
+	UV_OFFLINE=1 uv run --with-requirements contracts/requirements.txt python3 contracts/validate_test.py --check-compatibility "$(OASDIFF)"
 
 test-migrations:
 	python3 deploy/validate_migrations_test.py
@@ -68,6 +104,13 @@ test-ai:
 
 test-frontend:
 	( cd frontend && npm test )
+
+.PHONY: install-browser test-browser
+install-browser:
+	( cd frontend && npm exec -- playwright install chromium --only-shell )
+
+test-browser:
+	( cd frontend && npm run build:demo && node --test tests/browser/*.test.mjs )
 
 # Single-process performance baselines for the image paths (not part of CI); BENCH_ARGS picks cases.
 bench:
@@ -98,6 +141,10 @@ lint: lint-backend lint-ai lint-frontend test-contracts test-migrations
 build-backend:
 	( cd backend && go build -v ./... )
 
+.PHONY: test-backend-entrypoint
+test-backend-entrypoint:
+	python3 scripts/check_backend_container.py --launch-only
+
 build-frontend:
 	( cd frontend && npm run build )
 
@@ -105,9 +152,10 @@ build: build-backend build-frontend
 
 check: lint test build
 
-# Everything CI runs, in one command: `check` plus the jobs it leaves out. See docs/CI.md.
+# Everything CI runs, in one command: `check` plus the jobs it leaves out.
 # Not covered locally: the service-images job (docker builds) and CI-only setup steps.
-check-ci: check check-contract-models check-compose lint-workflows test-backend-realdb test-e2e
+.NOTPARALLEL: check check-ci
+check-ci: check check-contract-models test-contract-compatibility check-adapter-types check-compose test-backup-restore lint-workflows test-backend-realdb test-backend-entrypoint test-e2e check-browser-bundle test-browser
 
 dev:
 	docker compose -f deploy/docker-compose.yml up --build

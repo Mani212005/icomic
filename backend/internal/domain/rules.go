@@ -22,7 +22,7 @@ var (
 )
 
 // HashUserID computes the SHA-256 hex digest of the internal user UUID.
-// Required by Meta API terms (SPEC 11.3).
+// Required by Meta API terms.
 func HashUserID(userID string) string {
 	sum := sha256.Sum256([]byte(userID))
 	return hex.EncodeToString(sum[:])
@@ -48,7 +48,7 @@ type ApprovedPrereqs struct {
 }
 
 // CheckApprovalGate verifies that prerequisite approvals are recorded before
-// permitting a generation job to be created (SPEC 5.3, ARCHITECTURE 5.3).
+// permitting a generation job to be created.
 func CheckApprovalGate(stage string, prereqs ApprovedPrereqs) error {
 	switch stage {
 	case "character_reference":
@@ -83,7 +83,7 @@ func CheckApprovalGate(stage string, prereqs ApprovedPrereqs) error {
 	}
 }
 
-// IsApprovalStale checks if an approval occurred before the entity's latest update or generation (SPEC 3.2, 3.5, 3.6, 3.7).
+// IsApprovalStale checks if an approval occurred before the entity's latest update or generation.
 // An approval only counts if its approved_at timestamp is newer than the latest completed generation job or edit.
 func IsApprovalStale(approvedAt *time.Time, latestActivity time.Time) bool {
 	if approvedAt == nil {
@@ -92,7 +92,7 @@ func IsApprovalStale(approvedAt *time.Time, latestActivity time.Time) bool {
 	return !approvedAt.After(latestActivity)
 }
 
-// CheckChapterOutlineApproval verifies that a chapter outline has a valid, non-stale approval (SPEC 3.4, ARCHITECTURE 5.3).
+// CheckChapterOutlineApproval verifies that a chapter outline has a valid, non-stale approval.
 func CheckChapterOutlineApproval(outlineApprovedAt *time.Time, chapterUpdatedAt time.Time) error {
 	if outlineApprovedAt == nil {
 		return fmt.Errorf("%w: chapter outline must be approved before generating draft sketch", ErrMissingPrerequisiteApproval)
@@ -103,7 +103,7 @@ func CheckChapterOutlineApproval(outlineApprovedAt *time.Time, chapterUpdatedAt 
 	return nil
 }
 
-// CheckCharacterApproval verifies that a character reference has a valid, non-stale approval (SPEC 3.2).
+// CheckCharacterApproval verifies that a character reference has a valid, non-stale approval.
 func CheckCharacterApproval(approvedAt *time.Time, characterUpdatedAt time.Time) error {
 	if approvedAt == nil {
 		return fmt.Errorf("%w: character reference must be approved", ErrMissingPrerequisiteApproval)
@@ -114,7 +114,7 @@ func CheckCharacterApproval(approvedAt *time.Time, characterUpdatedAt time.Time)
 	return nil
 }
 
-// CheckDraftApproval verifies that a page draft sketch has a valid, non-stale approval (SPEC 3.6, ARCHITECTURE 5.3).
+// CheckDraftApproval verifies that a page draft sketch has a valid, non-stale approval.
 func CheckDraftApproval(draftApprovedAt *time.Time, pageUpdatedAt time.Time) error {
 	if draftApprovedAt == nil {
 		return fmt.Errorf("%w: draft sketch must be approved before generating final line art", ErrMissingPrerequisiteApproval)
@@ -125,7 +125,7 @@ func CheckDraftApproval(draftApprovedAt *time.Time, pageUpdatedAt time.Time) err
 	return nil
 }
 
-// CheckLineArtApproval verifies that a page line art has a valid, non-stale approval (SPEC 3.7, ARCHITECTURE 5.3).
+// CheckLineArtApproval verifies that a page line art has a valid, non-stale approval.
 func CheckLineArtApproval(lineArtApprovedAt *time.Time, pageUpdatedAt time.Time) error {
 	if lineArtApprovedAt == nil {
 		return fmt.Errorf("%w: final line art must be approved before colour palette suggestion", ErrMissingPrerequisiteApproval)
@@ -147,7 +147,7 @@ func CheckPaintedPageApproval(paintedPageApprovedAt *time.Time, pageUpdatedAt ti
 	return nil
 }
 
-// StaleDraftOnPanelEdit invalidates the parent page's draft approval when any of its panels are edited (SPEC 3.5, 3.6).
+// StaleDraftOnPanelEdit invalidates the parent page's draft approval when any of its panels are edited.
 func StaleDraftOnPanelEdit(page *Page, editTime time.Time) {
 	page.DraftApprovedAt = nil
 	page.LineArtApprovedAt = nil
@@ -155,7 +155,7 @@ func StaleDraftOnPanelEdit(page *Page, editTime time.Time) {
 	page.UpdatedAt = editTime
 }
 
-// StaleOnDraftRegeneration invalidates downstream draft, line art and painted page approvals when a draft sketch is regenerated (SPEC 3.6, 3.7).
+// StaleOnDraftRegeneration invalidates downstream draft, line art and painted page approvals when a draft sketch is regenerated.
 func StaleOnDraftRegeneration(page *Page, generationTime time.Time) {
 	page.DraftApprovedAt = nil
 	page.LineArtApprovedAt = nil
@@ -163,7 +163,7 @@ func StaleOnDraftRegeneration(page *Page, generationTime time.Time) {
 	page.UpdatedAt = generationTime
 }
 
-// StaleOnLineArtRegeneration invalidates line art approval when line art is regenerated (SPEC 3.7).
+// StaleOnLineArtRegeneration invalidates line art approval when line art is regenerated.
 func StaleOnLineArtRegeneration(page *Page, generationTime time.Time) {
 	page.LineArtApprovedAt = nil
 	page.UpdatedAt = generationTime
@@ -175,7 +175,7 @@ func StaleOnPaintedPageRegeneration(page *Page, generationTime time.Time) {
 	page.UpdatedAt = generationTime
 }
 
-// KillSwitchProvider defines the admin seam to query and control the global kill switch at runtime (SPEC 5.5).
+// KillSwitchProvider defines the admin seam to query and control the global kill switch at runtime.
 type KillSwitchProvider interface {
 	// IsActive reports whether the global kill switch is currently active.
 	IsActive() bool
@@ -183,13 +183,13 @@ type KillSwitchProvider interface {
 	SetActive(active bool)
 	// SpendThreshold returns the platform-wide spend threshold that trips the switch, or 0 if disabled.
 	SpendThreshold() float64
-	// SetSpendThreshold updates the spending limit threshold at runtime without redeployment (SPEC 5.5).
+	// SetSpendThreshold updates the spending limit threshold at runtime without redeployment.
 	SetSpendThreshold(threshold float64)
 	// CheckSpend evaluates platform-wide spend against the threshold and trips the switch if reached.
 	CheckSpend(totalSpend float64) bool
 }
 
-// InMemoryKillSwitchProvider is a thread-safe in-memory implementation of KillSwitchProvider (SPEC 5.5).
+// InMemoryKillSwitchProvider is a thread-safe in-memory implementation of KillSwitchProvider.
 type InMemoryKillSwitchProvider struct {
 	mu             sync.RWMutex
 	active         bool
@@ -242,7 +242,7 @@ func (p *InMemoryKillSwitchProvider) CheckSpend(totalSpend float64) bool {
 	return p.active
 }
 
-// CheckKillSwitchAndQuota enforces global spend protection and per-user quota (SPEC 5.5).
+// CheckKillSwitchAndQuota enforces global spend protection and per-user quota.
 func CheckKillSwitchAndQuota(killSwitchEnabled bool, currentDailyUsage, maxDailyQuota float64, currentMonthlyUsage, maxMonthlyQuota float64) error {
 	if killSwitchEnabled {
 		return ErrKillSwitchActive

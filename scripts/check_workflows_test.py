@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from check_workflows import lint_gate, lint_workflow, make_targets_of
+from check_workflows import lint_gate, lint_toolchains, lint_workflow, make_targets_of
 
 TARGETS = {"check", "test-e2e"}
 GOOD = {
@@ -53,6 +53,23 @@ class TestWorkflowLint(unittest.TestCase):
 
     def test_make_targets_are_read_from_the_makefile(self):
         self.assertEqual(make_targets_of("all: check\n\ncheck: lint\n\t@true\n.PHONY: x\n"), {"all", "check"})
+
+    def test_source_versions_are_applied_to_each_ci_environment(self):
+        versions = {"go": "1.22", "python": "3.10", "node": "22"}
+        steps = [
+            {"uses": "actions/setup-go@v5", "with": {"go-version-file": "backend/go.mod"}},
+            {"uses": "actions/setup-python@v5", "with": {"python-version": "3.10"}},
+            {"uses": "actions/setup-node@v4", "with": {"node-version": "22"}},
+        ]
+        self.assertEqual(lint_toolchains("ci.yml", with_job(steps=steps), versions), [])
+        steps[0]["with"] = {"go-version": "1.22"}
+        steps[1]["with"] = {"python-version": "3.11"}
+        steps[2]["with"] = {"node-version": "20"}
+        errors = lint_toolchains("ci.yml", with_job(steps=steps), versions)
+        self.assertEqual(len(errors), 3)
+        self.assertIn("backend/go.mod", errors[0])
+        self.assertIn("3.10", errors[1])
+        self.assertIn("22", errors[2])
 
 
 if __name__ == "__main__":

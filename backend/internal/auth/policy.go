@@ -19,7 +19,7 @@ var (
 	ErrInvalidCredentials = errors.New("invalid email or password")
 )
 
-// Authenticator defines the pluggable authentication seam (SPEC 8.3).
+// Authenticator defines the pluggable authentication seam.
 // Identity is resolved via this seam and caller-supplied headers are never trusted blindly.
 type Authenticator interface {
 	Authenticate(r *http.Request) (string, error)
@@ -160,7 +160,7 @@ func (c *CompositeAuthenticator) AuthenticateIdentity(r *http.Request) (Identity
 	return Identity{}, ErrUnauthorized
 }
 
-// ImageHostingSeam defines the pluggable policy seam for image hosting (SPEC 1.4, ARCHITECTURE 9).
+// ImageHostingSeam defines the pluggable policy seam for image hosting.
 // TODO(captain): image hosting provider (S3 / self-hosted / CDN) is a pending captain decision.
 type ImageHostingSeam interface {
 	ResolveURL(rawKeyOrURL string) string

@@ -1,12 +1,56 @@
 """Contract validation tests for Icomic OpenAPI and JSON schemas."""
 
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
 import unittest
 import jsonschema
 import yaml
 
 CONTRACTS_DIR = Path(__file__).resolve().parent
+OPENAPI_BASE = "c3ea0934597854ce94c7cdd61df8a0d9be23207e"
+
+
+def major_version(path):
+    return int(yaml.safe_load(path.read_text())["info"]["version"].split(".")[0])
+
+
+def check_openapi_compatibility(binary):
+    repo = CONTRACTS_DIR.parent
+    git = ["git", "-C", str(repo)]
+    tracked = subprocess.check_output(
+        [*git, "ls-tree", "-r", "--name-only", OPENAPI_BASE, "contracts/openapi"],
+        text=True,
+    ).splitlines()
+    if not tracked:
+        raise SystemExit("Pinned commit has no OpenAPI documents")
+    with tempfile.TemporaryDirectory(prefix="icomic-openapi-baseline-") as directory:
+        for name in tracked:
+            (Path(directory) / Path(name).name).write_bytes(
+                subprocess.check_output([*git, "show", f"{OPENAPI_BASE}:{name}"])
+            )
+        for name in tracked:
+            old = Path(directory) / Path(name).name
+            new = repo / name
+            if not new.is_file():
+                raise SystemExit(f"{name} was removed; retain a versioned contract")
+            before, after = major_version(old), major_version(new)
+            if after < before:
+                raise SystemExit(f"{name} regressed its major API version")
+            result = subprocess.run(
+                [binary, "breaking", str(old), str(new), "--format", "json"],
+                text=True, stdout=subprocess.PIPE, check=True,
+            )
+            changes = json.loads(result.stdout)
+            if changes and after == before:
+                raise SystemExit(
+                    f"{name} requires a major info.version bump for breaking changes:\n"
+                    f"{result.stdout}"
+                )
 
 
 class TestContracts(unittest.TestCase):
@@ -40,6 +84,27 @@ class TestContracts(unittest.TestCase):
         ]
         for path in required_paths:
             self.assertIn(path, spec["paths"], f"Expected path {path} in OpenAPI spec")
+
+    def test_documented_public_methods_match_the_router(self):
+        methods = {"get", "post", "patch", "put", "delete"}
+        served = []
+        for path in sorted((CONTRACTS_DIR / "openapi").glob("*.yaml")):
+            spec = yaml.safe_load(path.read_text())
+            for route, detail in spec["paths"].items():
+                if route.startswith("/api/v1/"):
+                    served += [[method, route] for method in sorted(detail.keys() & methods)]
+        served += [["patch", "/api/v1/projects/{id}"], ["post", "/api/v1/projects/{id}/analyze"]]
+        manifest = {"served": served, "absent": [["post", "/api/v1/projects/{id}/script"]]}
+        with tempfile.TemporaryDirectory(prefix="icomic-routes-") as directory:
+            file = Path(directory) / "routes.json"
+            file.write_text(json.dumps(manifest))
+            result = subprocess.run(
+                ["go", "test", "-count=1", "-run", "^TestOpenAPIRoutesAreRouted$", "./internal/api"],
+                cwd=CONTRACTS_DIR.parent / "backend",
+                env={**os.environ, "ICOMIC_ROUTE_MANIFEST": str(file)},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_account_error_codes_in_go_match_the_contract(self):
         """Every stable account error code the Go API emits must be listed in the contract."""
@@ -274,4 +339,7 @@ class TestContracts(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-compatibility":
+        check_openapi_compatibility(sys.argv[2])
+    else:
+        unittest.main()

@@ -8,6 +8,7 @@ that point at the speaker's own face.
 
 import json
 import math
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 
@@ -188,6 +189,18 @@ def test_live_4_panel_one_narration_clears_the_head_and_brow(boxes):
 def test_fixtures_stay_small():
     for path in CORPUS.iterdir():
         assert path.stat().st_size < 300_000, path
+
+
+def test_subject_annotations_are_paired_with_the_audited_source_bytes():
+    hashes = {
+        "live-2": "c379d502d0c09c4c1ab65716452294ef787a6d09b8c05a295f2cac6b79704957",
+        "live-3": "2155cc1c65051ce17671f439cd3847d180655320c09ca5c4a52b141ee5e633aa",
+        "live-4": "6f19c25d2ceb83d10388ff4e8e26ffbe9523adad0336e0e1de6192750b8e8d4c",
+        "probe-1": "146b56b07628149e2ff8d6e4328da7839ff3dc23b6b529bdce60a78e4f0c51f1",
+    }
+    assert set(PAGES) <= hashes.keys()
+    for name, expected in hashes.items():
+        assert sha256((CORPUS / f"{name}.jpg").read_bytes()).hexdigest() == expected
 
 
 # Synthetic stress variants -------------------------------------------------------------

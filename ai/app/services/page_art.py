@@ -1,7 +1,6 @@
 """Conservative, OCR-free removal of isolated margin lettering.
 
-Only works outside confidently enclosed panel borders. See docs/PAGE_ART.md
-for thresholds, sample measurements, and deliberate abstentions.
+Only works outside confidently enclosed panel borders.
 """
 
 from dataclasses import dataclass

@@ -15,7 +15,7 @@ import (
 	"icomic/backend/internal/jobs"
 )
 
-// Server encapsulates HTTP handler state and dependencies (SPEC 8.3, ARCHITECTURE 2).
+// Server encapsulates HTTP handler state and dependencies.
 type Server struct {
 	LetteringOverlayEnabled bool
 	Repo                    db.Repository
@@ -101,7 +101,7 @@ func NewServer(
 	return server
 }
 
-// IsKillSwitchActive returns true if either the runtime kill switch provider or legacy boolean flag is enabled (SPEC 5.5).
+// IsKillSwitchActive returns true if either the runtime kill switch provider or legacy boolean flag is enabled.
 func (s *Server) IsKillSwitchActive() bool {
 	if s.KillSwitch != nil && s.KillSwitch.IsActive() {
 		return true
@@ -109,7 +109,7 @@ func (s *Server) IsKillSwitchActive() bool {
 	return s.KillSwitchEnabled
 }
 
-// CheckKillSwitchAndQuota checks global spend protection and per-user image generation quotas (SPEC 5.5).
+// CheckKillSwitchAndQuota checks global spend protection and per-user image generation quotas.
 func (s *Server) CheckKillSwitchAndQuota(r *http.Request, userID string) error {
 	// Durable policy and quota reads belong to CreateGeneration's transaction.
 	// The memory path keeps its existing guard for hermetic API callers.

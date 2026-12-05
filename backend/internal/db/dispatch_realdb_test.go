@@ -280,24 +280,48 @@ func TestRealDBDispatcherFinalizesSavedResultAfterPersistenceFailure(t *testing.
 	}
 }
 
-func TestRealDBDispatcherKeepsUncertainOutcomeDebited(t *testing.T) {
-	f := newDispatchFixture(t)
-	f.generate(f.crashedServer((&savedQueue{}).client()))
-	jobID, _ := f.jobStatus(t)
-	unknown := &savedQueue{before: func(gen.GenerateCharacterReferenceRequest) error {
-		return &gen.AIServiceError{Code: "OUTCOME_UNKNOWN", Message: "Generation outcome is unknown.", StatusCode: http.StatusConflict}
-	}}
-	if _, err := f.server(f.repo, unknown.client()).DispatchPending(f.ctx, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, status := f.jobStatus(t); status != "uncertain" {
-		t.Fatalf("expired unknown result must stay uncertain, got %s", status)
-	}
-	if f.ledger(t, "debit") != 1 || f.ledger(t, "refund") != 0 || f.referenceURL(t) != "" {
-		t.Fatal("an uncertain outcome keeps the debit and links nothing")
-	}
-	if state, _ := f.dispatchState(t, jobID); state != "delivered" {
-		t.Fatalf("uncertain outcome must not be retried, got %s", state)
+func TestRealDBDispatcherSettlesMalformedAndUnknownResults(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, status        string
+		attempts, refunds, quotas int
+	}{
+		{"unknown provider outcome", "OUTCOME_UNKNOWN", "uncertain", 1, 0, 1},
+		{"invalid provider output", "INVALID_PROVIDER_OUTPUT", "failed", 1, 1, 0},
+		{"malformed persisted request", "", "failed", 0, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDispatchFixture(t)
+			jobID, _, _, _ := receiptOf(t, f.generate(f.crashedServer((&savedQueue{}).client())))
+			if tc.code == "" {
+				_, err := f.pool.ExecContext(f.ctx, `UPDATE generation_dispatches SET request='[]'::jsonb WHERE job_id=$1::uuid`, jobID)
+				must(t, err)
+			}
+			calls := 0
+			queue := &savedQueue{before: func(req gen.GenerateCharacterReferenceRequest) error {
+				calls++
+				if req.JobID != jobID {
+					t.Errorf("dispatch lost receipt ID: %s", req.JobID)
+				}
+				return &gen.AIServiceError{Code: tc.code, Message: "Safe dispatch error", StatusCode: http.StatusBadGateway}
+			}}
+			server := f.server(f.repo, queue.client())
+			for _, expected := range []int{1, 0} {
+				n, err := server.DispatchPending(f.ctx, true)
+				if n != expected || err != nil {
+					t.Fatalf("recover %d jobs: got %d, %v", expected, n, err)
+				}
+			}
+			if _, status := f.jobStatus(t); status != tc.status {
+				t.Fatalf("job settled as %s, want %s", status, tc.status)
+			}
+			if calls != tc.attempts || f.ledger(t, "debit") != 1 || f.ledger(t, "refund") != tc.refunds ||
+				f.quotaRows(t) != tc.quotas || f.referenceURL(t) != "" {
+				t.Fatalf("unexpected accounting or result for %s, provider calls %d", tc.name, calls)
+			}
+			if state, _ := f.dispatchState(t, jobID); state != "delivered" {
+				t.Fatalf("terminal outcome remained dispatchable: %s", state)
+			}
+		})
 	}
 }
 
