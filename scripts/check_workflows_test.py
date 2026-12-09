@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from check_workflows import lint_gate, lint_toolchains, lint_workflow, make_targets_of
+from check_workflows import lint_concurrency, lint_gate, lint_toolchains, lint_workflow, make_targets_of
 
 TARGETS = {"check", "test-e2e"}
 GOOD = {
@@ -70,6 +70,47 @@ class TestWorkflowLint(unittest.TestCase):
         self.assertIn("backend/go.mod", errors[0])
         self.assertIn("3.10", errors[1])
         self.assertIn("22", errors[2])
+
+    def test_concurrency_cancels_pr_runs_and_never_cancels_main(self):
+        good = {
+            True: {"push": {"branches": ["main"]}, "pull_request": {"branches": ["main"]}},
+            "concurrency": {
+                "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}",
+                "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+            },
+            "jobs": GOOD["jobs"],
+        }
+        self.assertEqual(lint_concurrency("ci.yml", good), [])
+
+        cancels_main = {
+            **good,
+            "concurrency": {
+                "group": "${{ github.workflow }}-${{ github.ref }}",
+                "cancel-in-progress": True,
+            },
+        }
+        errors = lint_concurrency("ci.yml", cancels_main)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("must not cancel push runs", errors[0])
+        self.assertIn("must isolate push runs", errors[1])
+
+        path_filtered_main = {
+            **good,
+            True: {"push": {"branches": ["main"], "paths": ["backend/**"]}, "pull_request": {"branches": ["main"]}},
+        }
+        self.assertEqual(
+            lint_concurrency("ci.yml", path_filtered_main),
+            ["ci.yml: push trigger must not path-filter main validation"],
+        )
+
+        no_push = {
+            **good,
+            True: {"pull_request": {"branches": ["main"]}},
+        }
+        self.assertEqual(
+            lint_concurrency("ci.yml", no_push),
+            ["ci.yml: workflow with ci-success must trigger on push to main"],
+        )
 
 
 if __name__ == "__main__":
