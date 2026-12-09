@@ -57,6 +57,61 @@ def lint_gate(name: str, workflow: dict) -> list[str]:
     return [f"{name}: job {job} is not in the {GATE_JOB} gate" for job in missing]
 
 
+def lint_concurrency(name: str, workflow: dict) -> list[str]:
+    """Cancel superseded PR runs, never cancel or skip main push validation."""
+    problems = []
+    triggers = workflow.get("on", workflow.get(True))
+    trigger_map = triggers if isinstance(triggers, dict) else {}
+    has_pr = "pull_request" in trigger_map or triggers == "pull_request" or (
+        isinstance(triggers, list) and "pull_request" in triggers
+    )
+    has_push = "push" in trigger_map or triggers == "push" or (
+        isinstance(triggers, list) and "push" in triggers
+    )
+
+    jobs = workflow.get("jobs") or {}
+    if GATE_JOB in jobs:
+        if not has_push:
+            problems.append(f"{name}: workflow with {GATE_JOB} must trigger on push to main")
+        else:
+            push_cfg = trigger_map.get("push") or {}
+            if isinstance(push_cfg, dict):
+                branches = push_cfg.get("branches")
+                if branches is not None and "main" not in branches:
+                    problems.append(f"{name}: push trigger must include branch main")
+                if push_cfg.get("paths") or push_cfg.get("paths-ignore"):
+                    problems.append(f"{name}: push trigger must not path-filter main validation")
+
+    concurrency = workflow.get("concurrency")
+    if not isinstance(concurrency, dict) or not concurrency.get("group"):
+        problems.append(f"{name}: missing top-level `concurrency.group`")
+        return problems
+
+    group = str(concurrency.get("group", ""))
+    cancel = concurrency.get("cancel-in-progress")
+    if cancel is None:
+        problems.append(f"{name}: missing `concurrency.cancel-in-progress`")
+        return problems
+
+    pr_gated_cancel = isinstance(cancel, str) and bool(
+        re.search(r"github\.event_name\s*==\s*['\"]pull_request['\"]", cancel)
+    )
+    if has_push:
+        if cancel is True or (isinstance(cancel, str) and cancel.strip().lower() == "true"):
+            problems.append(f"{name}: `concurrency.cancel-in-progress` must not cancel push runs on main")
+        elif has_pr and not pr_gated_cancel:
+            problems.append(
+                f"{name}: `concurrency.cancel-in-progress` must cancel pull_request runs without cancelling push runs"
+            )
+        if not re.search(r"github\.(?:sha|run_id)\b", group):
+            problems.append(
+                f"{name}: `concurrency.group` must isolate push runs (e.g. via github.sha) so rapid merges on main are never cancelled"
+            )
+    elif has_pr and cancel is not True and not pr_gated_cancel:
+        problems.append(f"{name}: pull_request workflow must enable `concurrency.cancel-in-progress`")
+    return problems
+
+
 def make_targets_of(makefile: str) -> set[str]:
     return set(re.findall(r"^([a-z][\w-]*):", makefile, re.M))
 
@@ -128,6 +183,7 @@ def main() -> int:
         workflow = yaml.safe_load(path.read_text())
         problems += lint_workflow(path.name, workflow, targets)
         problems += lint_gate(path.name, workflow)
+        problems += lint_concurrency(path.name, workflow)
         problems += lint_toolchains(path.name, workflow, toolchains)
     if problems:
         print("Workflow lint failed:", *problems, sep="\n  - ", file=sys.stderr)
