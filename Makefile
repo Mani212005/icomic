@@ -28,7 +28,7 @@ guard-hermetic:
 	python3 scripts/check_compose_test.py
 	python3 scripts/ci_changes_test.py
 
-.PHONY: install-pyright check-adapter-types check-browser-bundle
+.PHONY: install-oapi-codegen install-datamodel-codegen install-pyright check-adapter-types check-browser-bundle
 install-pyright:
 	npm exec --yes --package=pyright@$(PYRIGHT_VERSION) -- pyright --version
 
@@ -41,8 +41,12 @@ check-browser-bundle:
 	  $(MAKE) build-frontend
 	python3 scripts/check_hermetic.py --browser-bundle frontend/build --sentinel $(BROWSER_SENTINEL)
 
-install-contract-codegen:
+install-contract-codegen: install-oapi-codegen install-datamodel-codegen
+
+install-oapi-codegen:
 	go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION)
+
+install-datamodel-codegen:
 	uv tool install --with ruff==$(RUFF_VERSION) datamodel-code-generator==$(DATAMODEL_CODEGEN_VERSION)
 
 generate-contract-models:

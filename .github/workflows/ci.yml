@@ -70,9 +70,21 @@ jobs:
         run: git fetch --no-tags --depth=1 origin c3ea0934597854ce94c7cdd61df8a0d9be23207e
 
       - uses: actions/setup-go@v5
+        id: go
         with:
           go-version-file: backend/go.mod
           cache: false
+
+      - name: Read pinned Go tool versions
+        id: pins
+        run: echo "pins=$(grep -E '^(OASDIFF|ACTIONLINT)_VERSION' Makefile | tr -d ' ' | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned Go tool binaries
+        id: go-tools
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin
+          key: go-tools-contracts-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ steps.pins.outputs.pins }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -90,13 +102,18 @@ jobs:
         run: python contracts/validate_test.py
 
       - name: Install pinned OpenAPI compatibility tool
+        if: steps.go-tools.outputs.cache-hit != 'true'
         run: make install-oasdiff
 
       - name: Enforce versioned breaking changes
         run: sh scripts/loopback_only.sh python contracts/validate_test.py --check-compatibility "$(go env GOPATH)/bin/oasdiff"
 
+      - name: Install pinned actionlint
+        if: steps.go-tools.outputs.cache-hit != 'true'
+        run: make install-actionlint
+
       - name: Lint workflows
-        run: make install-actionlint lint-workflows
+        run: make lint-workflows
 
   compose:
     name: Compose Config & Personal-Run Invariants
@@ -129,20 +146,40 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Go
+        id: go
         uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
+          cache: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "Makefile"
 
       - name: Install Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
 
-      - name: Install pinned OpenAPI model generators
-        run: make install-contract-codegen
+      - name: Read pinned generator versions
+        id: pins
+        run: echo "pins=$(grep -E '^OAPI_CODEGEN_VERSION' Makefile | tr -d ' ')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned oapi-codegen binary
+        id: go-tools
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin
+          key: go-tools-codegen-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ steps.pins.outputs.pins }}
+
+      - name: Install pinned oapi-codegen
+        if: steps.go-tools.outputs.cache-hit != 'true'
+        run: make install-oapi-codegen
+
+      - name: Install pinned datamodel-code-generator
+        run: make install-datamodel-codegen
 
       - name: Check generated Go and Python models
         run: make check-contract-models
@@ -290,6 +327,12 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Restore pinned Pyright
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: pyright-${{ runner.os }}-${{ hashFiles('Makefile') }}
+
       - name: Install pinned Pyright
         run: make install-pyright
 
@@ -331,6 +374,12 @@ jobs:
 
       - name: Build Application and Check Private Configuration
         run: make check-browser-bundle
+
+      - name: Restore headless Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
 
       - name: Provision pinned headless Chromium
         working-directory: frontend
