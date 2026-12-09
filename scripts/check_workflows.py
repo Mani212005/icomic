@@ -16,6 +16,8 @@ from pathlib import Path
 
 import yaml
 
+from ci_changes import JOB_INPUTS
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GATE_JOB = "ci-success"
 
@@ -112,6 +114,34 @@ def lint_concurrency(name: str, workflow: dict) -> list[str]:
     return problems
 
 
+def lint_path_filters(name: str, workflow: dict) -> list[str]:
+    """The path filter must gate exactly the jobs ci_changes.py selects, and nothing else."""
+    jobs = workflow.get("jobs") or {}
+    if "changes" not in jobs:
+        return []
+    problems = []
+    always = {"changes", GATE_JOB, "hermetic-guard"}
+    gated = {job for job in jobs if job not in always}
+    for job in sorted(gated - set(JOB_INPUTS)):
+        problems.append(f"{name}: job {job} has no input paths in scripts/ci_changes.py JOB_INPUTS")
+    for job in sorted(set(JOB_INPUTS) - gated):
+        problems.append(f"{name}: scripts/ci_changes.py selects unknown job {job}")
+    for job in sorted(gated & set(JOB_INPUTS)):
+        needs = jobs[job].get("needs", [])
+        condition = str(jobs[job].get("if", ""))
+        if "changes" not in ([needs] if isinstance(needs, str) else needs):
+            problems.append(f"{name}: job {job} must need the changes job")
+        if f"needs.changes.outputs.run)['{job}']" not in condition:
+            problems.append(f"{name}: job {job} must run `if` the path filter selects it")
+    for job in sorted(always - {GATE_JOB} - {"changes"}):
+        if job in jobs and jobs[job].get("if"):
+            problems.append(f"{name}: job {job} must run on every change, not behind a condition")
+    gate = jobs.get(GATE_JOB, {})
+    if gate and str(gate.get("if", "")).strip() != "always()":
+        problems.append(f"{name}: {GATE_JOB} must run with `if: always()` so skipped jobs cannot hide a failure")
+    return problems
+
+
 def make_targets_of(makefile: str) -> set[str]:
     return set(re.findall(r"^([a-z][\w-]*):", makefile, re.M))
 
@@ -184,6 +214,7 @@ def main() -> int:
         problems += lint_workflow(path.name, workflow, targets)
         problems += lint_gate(path.name, workflow)
         problems += lint_concurrency(path.name, workflow)
+        problems += lint_path_filters(path.name, workflow)
         problems += lint_toolchains(path.name, workflow, toolchains)
     if problems:
         print("Workflow lint failed:", *problems, sep="\n  - ", file=sys.stderr)
