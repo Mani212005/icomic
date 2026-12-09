@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from check_workflows import lint_concurrency, lint_gate, lint_toolchains, lint_workflow, make_targets_of
+from check_workflows import lint_path_filters
 
 TARGETS = {"check", "test-e2e"}
 GOOD = {
@@ -111,6 +112,41 @@ class TestWorkflowLint(unittest.TestCase):
             lint_concurrency("ci.yml", no_push),
             ["ci.yml: workflow with ci-success must trigger on push to main"],
         )
+
+
+    def test_path_filter_gates_exactly_the_selected_jobs(self):
+        from ci_changes import JOB_INPUTS
+
+        def gated(job):
+            return {
+                "runs-on": "ubuntu-latest",
+                "needs": "changes",
+                "if": "${{ fromJSON(needs.changes.outputs.run)['%s'] }}" % job,
+            }
+
+        jobs = {job: gated(job) for job in JOB_INPUTS}
+        jobs |= {
+            "changes": {"runs-on": "ubuntu-latest"},
+            "hermetic-guard": {"runs-on": "ubuntu-latest"},
+            "ci-success": {"runs-on": "ubuntu-latest", "if": "always()", "needs": list(jobs)},
+        }
+        self.assertEqual(lint_path_filters("ci.yml", {"jobs": jobs}), [])
+
+        ungated = dict(jobs, backend={"runs-on": "ubuntu-latest"})
+        errors = lint_path_filters("ci.yml", {"jobs": ungated})
+        self.assertEqual(len(errors), 2)
+        self.assertIn("backend must need the changes job", errors[0])
+
+        unknown = dict(jobs, extra={"runs-on": "ubuntu-latest"})
+        self.assertIn("extra has no input paths", lint_path_filters("ci.yml", {"jobs": unknown})[0])
+
+        conditional_guard = dict(jobs, **{"hermetic-guard": {"runs-on": "ubuntu-latest", "if": "false"}})
+        self.assertIn("must run on every change", lint_path_filters("ci.yml", {"jobs": conditional_guard})[0])
+
+        weak_gate = dict(jobs, **{"ci-success": {"runs-on": "ubuntu-latest", "needs": []}})
+        self.assertIn("if: always()", lint_path_filters("ci.yml", {"jobs": weak_gate})[0])
+
+        self.assertEqual(lint_path_filters("other.yml", {"jobs": {"a": {"runs-on": "x"}}}), [])
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ guard-hermetic:
 	python3 scripts/check_hermetic.py
 	python3 scripts/check_generated_test.py
 	python3 scripts/check_compose_test.py
+	python3 scripts/ci_changes_test.py
 
 .PHONY: install-pyright check-adapter-types check-browser-bundle
 install-pyright:
