@@ -56,6 +56,7 @@ def select_font(text: str) -> tuple[str, list[str]]:
     return font_id, flags
 
 
+@lru_cache(maxsize=8192)
 def shape(text: str, font_id: str, size: float) -> Run:
     f, _ = font(font_id)
     buf = hb.Buffer()

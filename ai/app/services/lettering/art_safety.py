@@ -10,7 +10,7 @@ from io import BytesIO
 import numpy as np
 from PIL import Image, ImageFilter
 
-from .geometry import Box
+from .geometry import EPSILON, Box
 
 # Detected faces at or above this confidence are hard no-go areas for lettering. Lower
 # confidence only adds placement cost, so a golden sky mistaken for a face is cheap.
@@ -416,6 +416,114 @@ def slot_cost(box: Box, panel: Box, safety: ArtSafetyMap, aspect: float) -> floa
     )
 
 
+def _overlaps_array(
+    xs: np.ndarray, ys: np.ndarray, size: Box, other: Box, gap: float
+) -> np.ndarray:
+    """`Box(x, y, size).overlaps(other, gap)` for every (x, y), in the scalar's float order."""
+    return (
+        (xs < other.right + gap - EPSILON)
+        & ((xs + size.width) + gap > other.x + EPSILON)
+        & (ys < other.bottom + gap - EPSILON)
+        & ((ys + size.height) + gap > other.y + EPSILON)
+    )
+
+
+def _overlaps_face_array(
+    xs: np.ndarray, ys: np.ndarray, size: Box, face: Box, aspect: float, margin: float
+) -> np.ndarray:
+    """`ArtSafetyMap.intersects_face` against one face box for every slot origin."""
+    grown = Box(face.x - margin, face.y - margin, face.width + 2 * margin, face.height + 2 * margin)
+    px = xs / aspect
+    return (
+        (px < grown.right + 0 - EPSILON)
+        & ((px + size.width / aspect) + 0 > grown.x + EPSILON)
+        & (ys < grown.bottom + 0 - EPSILON)
+        & ((ys + size.height) + 0 > grown.y + EPSILON)
+    )
+
+
+def _integral_mean_array(
+    integral: np.ndarray, x0: np.ndarray, y0: np.ndarray, x1: np.ndarray, y1: np.ndarray
+) -> np.ndarray:
+    total = integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]
+    return total / ((x1 - x0) * (y1 - y0))
+
+
+def _fraction_array(
+    integral: np.ndarray,
+    safety: ArtSafetyMap,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    size: Box,
+    aspect: float,
+    grow: float = 0.0,
+) -> np.ndarray:
+    """`ArtSafetyMap._fraction` of `Box(x - grow, y - grow, size + 2 * grow)` per slot origin."""
+    if grow:
+        bx, by = xs - grow, ys - grow
+        width, height = size.width + 2 * grow, size.height + 2 * grow
+    else:
+        bx, by, width, height = xs, ys, size.width, size.height
+    x0 = np.minimum(np.maximum((bx / aspect * safety.width).astype(np.int64), 0), safety.width)
+    x1 = np.maximum(
+        x0 + 1,
+        np.minimum(safety.width, np.ceil((bx + width) / aspect * safety.width).astype(np.int64)),
+    )
+    y0 = np.minimum(np.maximum((by * safety.height).astype(np.int64), 0), safety.height)
+    y1 = np.maximum(
+        y0 + 1,
+        np.minimum(safety.height, np.ceil((by + height) * safety.height).astype(np.int64)),
+    )
+    return _integral_mean_array(integral, x0, y0, x1, y1)
+
+
+def _slot_costs(
+    xs: np.ndarray, ys: np.ndarray, size: Box, panel: Box, safety: ArtSafetyMap, aspect: float
+) -> np.ndarray:
+    """`slot_cost` for many slot origins of one size, with identical float results."""
+    edge: np.ndarray | float = 0.0
+    if safety.edge_integral is not None:
+        px = xs / aspect
+        x0 = np.maximum(0, (px * safety.width).astype(np.int64))
+        y0 = np.maximum(0, (ys * safety.height).astype(np.int64))
+        x1 = np.minimum(
+            safety.width, np.ceil((px + size.width / aspect) * safety.width).astype(np.int64)
+        )
+        y1 = np.minimum(safety.height, np.ceil((ys + size.height) * safety.height).astype(np.int64))
+        x1, y1 = np.maximum(x1, x0 + 1), np.maximum(y1, y0 + 1)
+        edge = _integral_mean_array(safety.edge_integral, x0, y0, x1, y1) / 0.15
+    area = max(size.width * size.height, 1e-12)
+    halo_x, halo_y = xs - HALO, ys - HALO
+    halo_w, halo_h = size.width + 2 * HALO, size.height + 2 * HALO
+    halo_right, halo_bottom = halo_x + halo_w, halo_y + halo_h
+    covered: np.ndarray | float = 0.0
+    for subject in safety.subjects:
+        page = Box(
+            subject.box.x * aspect, subject.box.y, subject.box.width * aspect, subject.box.height
+        )
+        ox = np.minimum(halo_right, page.right) - np.maximum(halo_x, page.x)
+        oy = np.minimum(halo_bottom, page.bottom) - np.maximum(halo_y, page.y)
+        covered = covered + np.where(
+            (ox > 0) & (oy > 0), subject.confidence * ox * oy / (halo_w * halo_h), 0.0
+        )
+    bottom = ys + size.height
+    right = xs + size.width
+    top = (bottom - panel.y) / max(panel.height, 1e-12)
+    side = np.minimum(xs - panel.x, panel.right - right) / max(panel.width, 1e-12)
+    return (
+        COST_BUSY * _fraction_array(safety.busy_integral, safety, xs, ys, size, aspect)
+        + COST_EDGE * edge
+        + COST_SUBJECT
+        * _fraction_array(safety.subject_integral, safety, xs, ys, size, aspect, HALO)
+        + COST_GOLD * _fraction_array(safety.gold_integral, safety, xs, ys, size, aspect, HALO)
+        + COST_GOLD_GLOW * _fraction_array(safety.gold_pixel_integral, safety, xs, ys, size, aspect)
+        + COST_FACE * np.minimum(covered, 1.0)
+        + COST_TOP * np.maximum(0.0, top)
+        + COST_SIDE * np.maximum(0.0, side)
+        + COST_AREA * area / max(panel.width * panel.height, 1e-12)
+    )
+
+
 def place_in_calm_art(
     size: Box,
     zones: list[Box],
@@ -440,48 +548,80 @@ def place_in_calm_art(
     inset = 0.004
 
     def search(regions: list[Box], limit: float) -> tuple[float, Box] | None:
-        options: list[tuple[float, float, float, Box]] = []
+        found_costs: list[np.ndarray] = []
+        found_x: list[np.ndarray] = []
+        found_y: list[np.ndarray] = []
         for region in regions:
             if region.width < size.width or region.height < size.height:
                 continue
+            ys: list[float] = []
             y = region.y
             if edge == "bottom":
                 y = region.bottom - size.height
             while y <= region.bottom - size.height + 1e-9:
-                xs = []
-                x = region.x
-                while x <= region.right - size.width + 1e-9:
-                    xs.append(x)
-                    x += step_x
-                # The grid always includes the right-aligned slot, so both sides of a
-                # region are equally reachable.
-                xs.append(region.right - size.width)
-                for x in xs:
-                    candidate = Box(x, y, size.width, size.height)
-                    if (
-                        (y, x) >= floor
-                        and not any(candidate.overlaps(b, gap) for b in occupied)
-                        and not safety.intersects_face(candidate, aspect, margin=HARD_MARGIN)
-                        and safety.busy_fraction(candidate, aspect) <= MAX_BUSY
-                    ):
-                        cost = slot_cost(candidate, panel or region, safety, aspect)
-                        if cost <= limit:
-                            options.append((cost, y, x, candidate))
+                ys.append(y)
                 y += step_y
-        if not options:
+            xs: list[float] = []
+            x = region.x
+            while x <= region.right - size.width + 1e-9:
+                xs.append(x)
+                x += step_x
+            # The grid always includes the right-aligned slot, so both sides of a
+            # region are equally reachable.
+            xs.append(region.right - size.width)
+            if not ys:
+                continue
+            # Row-major grid, evaluated in one numpy pass with the same float operations
+            # (and order) the scalar rules use, so every slot and cost is bit-identical.
+            grid_y = np.repeat(np.asarray(ys, dtype=np.float64), len(xs))
+            grid_x = np.tile(np.asarray(xs, dtype=np.float64), len(ys))
+            keep = (grid_y > floor[0]) | ((grid_y == floor[0]) & (grid_x >= floor[1]))
+            for b in occupied:
+                keep &= ~_overlaps_array(grid_x, grid_y, size, b, gap)
+            for face in safety.face_boxes:
+                keep &= ~_overlaps_face_array(grid_x, grid_y, size, face, aspect, HARD_MARGIN)
+            keep &= (
+                _fraction_array(safety.busy_integral, safety, grid_x, grid_y, size, aspect)
+                <= MAX_BUSY
+            )
+            index = np.flatnonzero(keep)
+            if not index.size:
+                continue
+            costs = _slot_costs(grid_x[index], grid_y[index], size, panel or region, safety, aspect)
+            within = np.flatnonzero(costs <= limit)
+            found_costs.append(costs[within])
+            found_x.append(grid_x[index[within]])
+            found_y.append(grid_y[index[within]])
+        if not found_costs:
             return None
-        cost, _, _, box = min(
-            options,
-            key=lambda o: (
-                round(
-                    o[0] + COST_PREFERRED * math.hypot(o[3].x - preferred.x, o[3].y - preferred.y),
-                    6,
-                ),
-                o[1],
-                o[2],
+        all_costs = np.concatenate(found_costs)
+        if not all_costs.size:
+            return None
+        all_x, all_y = np.concatenate(found_x), np.concatenate(found_y)
+        # np.hypot may differ from math.hypot in the last bit, so numpy only shortlists
+        # the slots whose pull-adjusted cost could round to the minimum; the pick itself
+        # is made with the scalar key, in grid order, exactly as before.
+        approx = all_costs + COST_PREFERRED * np.hypot(all_x - preferred.x, all_y - preferred.y)
+        shortlist = np.flatnonzero(approx <= approx.min() + 2e-6)
+        best = min(
+            (
+                (
+                    round(
+                        float(all_costs[i])
+                        + COST_PREFERRED
+                        * math.hypot(float(all_x[i]) - preferred.x, float(all_y[i]) - preferred.y),
+                        6,
+                    ),
+                    float(all_y[i]),
+                    float(all_x[i]),
+                    i,
+                )
+                for i in shortlist
             ),
+            key=lambda o: o[:3],
         )
-        return cost, box
+        i = best[3]
+        return float(all_costs[i]), Box(float(all_x[i]), float(all_y[i]), size.width, size.height)
 
     found = search(zones, ZONE_COST_LIMIT)
     if found is None and panel is not None:

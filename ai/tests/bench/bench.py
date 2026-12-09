@@ -130,6 +130,24 @@ def case_lettering(pages: int):
     return run
 
 
+def case_lettering_art(pages: int):
+    """Layout against real art pixels: the calm-slot search runs for every bubble."""
+    from app.services.lettering import layout_bytes, layout_page
+
+    art = synthetic_page()
+    documents = [
+        lettering_document().model_copy(update={"page_id": f"bench-art-{n}"}) for n in range(pages)
+    ]
+
+    def run():
+        digest = hashlib.sha256()
+        for document in documents:
+            digest.update(layout_bytes(layout_page(document, art_image=art)))
+        return digest.hexdigest()[:12]
+
+    return run
+
+
 def case_pdf(pages: int, preset: str):
     from app.services.pdf import PdfWriter
 
@@ -150,6 +168,8 @@ CASES = {
     "finish-heavy": lambda: case_finish("heavy"),
     "lettering-1": lambda: case_lettering(1),
     "lettering-60": lambda: case_lettering(60),
+    "lettering-art-1": lambda: case_lettering_art(1),
+    "lettering-art-4": lambda: case_lettering_art(4),
     "pdf-13-off": lambda: case_pdf(13, "off"),
     "pdf-13-print": lambda: case_pdf(13, "print"),
     "pdf-60-off": lambda: case_pdf(60, "off"),
