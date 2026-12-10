@@ -74,18 +74,32 @@ def place(
     """
     candidates = []
     for zone in zones:
+        if zone.width + 2 * EPSILON < size.width or zone.height + 2 * EPSILON < size.height:
+            continue
         xs = sorted(
-            {zone.x, zone.x + (zone.width - size.width) / 2, *(b.right + gap for b in occupied)}
-        )
-        ys = sorted(
-            {
-                zone.y + min(gap, max(0, (zone.height - size.height) / 2)),
-                *(b.bottom + gap for b in occupied),
+            x
+            for x in {
+                zone.x,
+                zone.x + (zone.width - size.width) / 2,
+                *(b.right + gap for b in occupied),
             }
+            if zone.x - EPSILON <= x and x + size.width <= zone.right + EPSILON
         )
+        if not xs:
+            continue
         if edge:
             ys = [zone.y if edge == "top" else zone.bottom - size.height]
+        else:
+            ys = sorted(
+                {
+                    zone.y + min(gap, max(0, (zone.height - size.height) / 2)),
+                    *(b.bottom + gap for b in occupied),
+                }
+            )
         for y in ys:
+            if y < zone.y - EPSILON or y + size.height > zone.bottom + EPSILON:
+                continue
+            row_found = False
             for x in xs:
                 candidate = Box(x, y, size.width, size.height)
                 if (
@@ -94,6 +108,9 @@ def place(
                     and not any(candidate.overlaps(b, gap) for b in occupied)
                 ):
                     candidates.append(candidate)
+                    row_found = True
+            if row_found:
+                break
     if not candidates:
         return None
     # Prefer a centered inset in the earliest available row. Frontier candidates

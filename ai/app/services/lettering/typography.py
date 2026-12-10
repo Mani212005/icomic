@@ -38,7 +38,8 @@ def font(font_id: str) -> tuple[hb.Font, frozenset[int]]:
     return result, cmap
 
 
-def select_font(text: str) -> tuple[str, list[str]]:
+@lru_cache(maxsize=2048)
+def _select_font_cached(text: str) -> tuple[str, tuple[str, ...]]:
     font_id = (
         "noto-devanagari-v1" if any("\u0900" <= c <= "\u097f" for c in text) else "comic-neue-v1"
     )
@@ -53,7 +54,12 @@ def select_font(text: str) -> tuple[str, list[str]]:
         for c in text
     ):
         flags.append("unsupported_glyph")
-    return font_id, flags
+    return font_id, tuple(flags)
+
+
+def select_font(text: str) -> tuple[str, list[str]]:
+    font_id, flags = _select_font_cached(text)
+    return font_id, list(flags)
 
 
 @lru_cache(maxsize=8192)
