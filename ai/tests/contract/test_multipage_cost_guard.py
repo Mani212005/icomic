@@ -8,6 +8,7 @@ fixture for this affordability proof, not a prediction of future live charges.
 """
 
 import base64
+import functools
 import importlib.util
 import json
 from collections import Counter
@@ -48,17 +49,34 @@ USAGE = {
 FIXTURE = Path(__file__).resolve().parents[3] / "tests/fixtures/the_tide_clock.txt"
 
 
+@functools.cache
+def _white_webp_b64() -> str:
+    # A small valid WEBP satisfies conditioning and storage validation without
+    # re-running LANCZOS downscaling and WebP re-encoding on every page call.
+    buffer = BytesIO()
+    Image.new("RGB", (64, 64), "white").save(buffer, "WEBP")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+@functools.cache
+def _load_comic_runner():
+    spec = importlib.util.spec_from_file_location(
+        "comic_runner_cost_simulation", FIXTURE.parents[2] / "scripts/e2e/comic_e2e.py"
+    )
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    return runner
+
+
 @pytest.mark.parametrize("regenerations,replays", [(0, 0), (2, 1)])
 def test_long_fixture_with_recorded_costs_completes_under_shared_cap(
     tmp_path, capsys, regenerations, replays
 ):
-    buffer = BytesIO()
-    Image.new("RGB", (1920, 1280), "white").save(buffer, "WEBP")
-    image = buffer.getvalue()
-    encoded = base64.b64encode(image).decode()
+    encoded = _white_webp_b64()
     counts = Counter()
     generated = []
     language_requests = []
+    fake_language = FakeLanguageAdapter()
     ledger = ProviderCostLedger(
         2,
         prior="0.080775",
@@ -66,11 +84,7 @@ def test_long_fixture_with_recorded_costs_completes_under_shared_cap(
         path=tmp_path / "costs.json",
     )
 
-    spec = importlib.util.spec_from_file_location(
-        "comic_runner_cost_simulation", FIXTURE.parents[2] / "scripts/e2e/comic_e2e.py"
-    )
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
+    runner = _load_comic_runner()
     guard = runner.CostGuard(2, True, ledger_path=tmp_path / "costs.json", prior_spend=0.080775)
 
     def respond(request):
@@ -97,7 +111,7 @@ def test_long_fixture_with_recorded_costs_completes_under_shared_cap(
         policy = GENERATION_POLICIES[stage]
         assert payload["max_tokens"] == policy.answer_tokens + policy.reasoning_reserve
         language_requests.append((messages, payload["max_tokens"]))
-        answer = FakeLanguageAdapter().complete(
+        answer = fake_language.complete(
             "", [Message(role=m["role"], content=m["content"]) for m in messages]
         )
         if operation == "characters":
