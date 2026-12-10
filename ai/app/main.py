@@ -8,12 +8,10 @@ import os
 import posixpath
 from contextlib import asynccontextmanager
 from functools import wraps
-from io import BytesIO
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from PIL import Image
 
 from .adapters.factory import AdapterSet, build_adapters_from_env, get_media_fetch_adapter
 from .costs import actual_stage_cost, cost_from_usage
@@ -50,7 +48,7 @@ from .provider_diagnostics import last_response
 from .services.character import CharacterService
 from .services.draft import DraftService
 from .services.errors import JobExecutionError, classify_error
-from .services.finish_layer import FinishStrength, finish_image, page_seed
+from .services.finish_layer import FinishStrength, finished_display_jpeg, page_seed
 from .services.lettering import layout_page
 from .services.lettering.subjects import (
     detect_page_subjects,
@@ -409,15 +407,11 @@ def create_app(adapters: AdapterSet | None = None) -> FastAPI:
         if strength is None:
             raise HTTPException(status_code=400, detail="Finish preset must not be off")
         source = app.state.media_fetch_adapter.fetch(req.image_url)
-        finished = finish_image(
+        display_bytes = finished_display_jpeg(
             source,
             seed=page_seed(f"{req.page_id}/{req.finish_preset.root}"),
             strength=strength,
         )
-        with Image.open(BytesIO(finished)) as image:
-            output = BytesIO()
-            image.convert("RGB").save(output, format="JPEG", quality=92, optimize=True)
-        display_bytes = output.getvalue()
         digest = hashlib.sha256(display_bytes).hexdigest()
         key = f"finishes/{req.page_id}/{req.finish_preset.root}/{digest}.jpg"
         return FinishPageImageResponse(
