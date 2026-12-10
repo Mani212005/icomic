@@ -1,6 +1,17 @@
+// Vite dev serves JSON modules as JavaScript, which browsers reject when the import carries a
+// `type: 'json'` attribute. Production bundles and plain Node require the attribute (or ignore it),
+// so try the plain import first and fall back to the typed one.
+const jsonModule = (plain, typed) => () => plain().catch(() => typed()).then((module) => module.default);
+
 const FONT_LOADERS = {
-	'comic-neue-v1': () => import('./fonts/comic-neue-v1.json', { with: { type: 'json' } }).then((module) => module.default),
-	'noto-devanagari-v1': () => import('./fonts/noto-devanagari-v1.json', { with: { type: 'json' } }).then((module) => module.default)
+	'comic-neue-v1': jsonModule(
+		() => import('./fonts/comic-neue-v1.json'),
+		() => import('./fonts/comic-neue-v1.json', { with: { type: 'json' } })
+	),
+	'noto-devanagari-v1': jsonModule(
+		() => import('./fonts/noto-devanagari-v1.json'),
+		() => import('./fonts/noto-devanagari-v1.json', { with: { type: 'json' } })
+	)
 };
 
 export function createFontStore(loaders = FONT_LOADERS) {
