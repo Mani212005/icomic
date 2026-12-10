@@ -102,6 +102,17 @@ describe('serialized vector rendering', () => {
 		await waitFor(() => expect(container.querySelector('svg').getAttribute('visibility')).toBeNull());
 		expect(container.querySelectorAll('[data-line] path')).toHaveLength(expectedGlyphs);
 	});
+	it('shows the bubbles without glyphs and does not retry when a font load rejects', async () => {
+		const loadComic = vi.fn(() => Promise.reject(new Error('chunk failed')));
+		const fontStore = createFontStore({ 'comic-neue-v1': loadComic });
+		const { container } = render(Layer, { layout: fixture.layout, idPrefix: 'failed', fontStore });
+		expect(container.querySelector('svg').getAttribute('visibility')).toBe('hidden');
+		await waitFor(() => expect(container.querySelector('svg').getAttribute('visibility')).toBeNull());
+		expect(loadComic).toHaveBeenCalledTimes(1);
+		expect(container.querySelectorAll('[data-line]')).toHaveLength(fixture.layout.bubbles.flatMap((b) => b.lines).length);
+		expect(container.querySelectorAll('[data-line] path')).toHaveLength(0);
+		expect(container.querySelectorAll('clipPath')).toHaveLength(fixture.layout.bubbles.length);
+	});
 	it('renders an empty layout immediately without loading any font', () => {
 		const loadComic = vi.fn();
 		const loadDevanagari = vi.fn();

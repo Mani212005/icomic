@@ -9,6 +9,7 @@
 	let loadedVersion = 0;
 	let activeStore = fontStore;
 	const pendingLoads = new Set();
+	const failedLoads = new Set();
 	onDestroy(() => {
 		destroyed = true;
 	});
@@ -17,21 +18,26 @@
 	}
 	$: required = neededFonts(layout).filter((id) => fontStore.has(id));
 	$: fonts = resolveFonts(fontStore, required, loadedVersion);
-	$: ready = required.every((id) => Boolean(fonts[id]));
+	$: ready = required.every((id) => Boolean(fonts[id]) || failedLoads.has(id));
 	$: {
 		const store = fontStore;
 		if (store !== activeStore) {
 			activeStore = store;
 			pendingLoads.clear();
+			failedLoads.clear();
 		}
 		for (const id of required) {
-			if (!store.get(id) && !pendingLoads.has(id)) {
+			if (!store.get(id) && !pendingLoads.has(id) && !failedLoads.has(id)) {
 				pendingLoads.add(id);
 				store.load(id).then(
 					(font) => {
 						if (!destroyed && store === fontStore && font) loadedVersion += 1;
 					},
-					() => {}
+					() => {
+						if (destroyed || store !== fontStore) return;
+						failedLoads.add(id);
+						loadedVersion += 1;
+					}
 				).finally(() => {
 					if (store === activeStore) pendingLoads.delete(id);
 				});
