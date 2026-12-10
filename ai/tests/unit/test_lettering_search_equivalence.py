@@ -6,13 +6,18 @@ rules `Box.overlaps`, `ArtSafetyMap.intersects_face`, `busy_fraction` and `slot_
 asserts identical boxes and bit-identical costs over many random pages.
 """
 
+import json
 import math
 import random
+from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image, ImageFilter
 
-from app.services.lettering import art_safety
+from app.gen.models import LetteringDocument
+from app.services import lettering
+from app.services.lettering import art_safety, layout_bytes, layout_page
 from app.services.lettering.art_safety import (
     COST_PREFERRED,
     HARD_MARGIN,
@@ -20,13 +25,16 @@ from app.services.lettering.art_safety import (
     MAX_SLOT_COST,
     ZONE_COST_LIMIT,
     ArtSafetyMap,
+    CalmArtSearch,
     Subject,
+    _components,
+    _dilate_7,
     _integral,
     place_in_calm_art,
     slot_cost,
 )
 from app.services.lettering.geometry import Box
-from app.services.lettering.typography import shape
+from app.services.lettering.typography import select_font, shape
 
 ASPECT = 2 / 3
 
@@ -210,3 +218,211 @@ def test_shape_cache_returns_equal_immutable_runs():
 
 def test_module_still_exports_the_scalar_rules_the_oracle_uses():
     assert callable(art_safety.slot_cost)
+
+
+def _scalar_components(mask: np.ndarray) -> list[tuple[int, int, int, int, int]]:
+    height, width = mask.shape
+    seen = np.zeros(mask.shape, dtype=np.bool_)
+    components = []
+    for y, x in zip(*np.nonzero(mask)):
+        if seen[y, x]:
+            continue
+        stack = [(int(y), int(x))]
+        seen[y, x] = True
+        min_x = max_x = int(x)
+        min_y = max_y = int(y)
+        area = 0
+        while stack:
+            cy, cx = stack.pop()
+            area += 1
+            min_x, max_x = min(min_x, cx), max(max_x, cx)
+            min_y, max_y = min(min_y, cy), max(max_y, cy)
+            for ny in range(max(0, cy - 1), min(height, cy + 2)):
+                for nx in range(max(0, cx - 1), min(width, cx + 2)):
+                    if mask[ny, nx] and not seen[ny, nx]:
+                        seen[ny, nx] = True
+                        stack.append((ny, nx))
+        components.append((min_x, min_y, max_x + 1, max_y + 1, area))
+    return components
+
+
+@pytest.mark.parametrize("shape_hw", [(1, 1), (3, 4), (7, 7), (15, 17), (64, 48)])
+@pytest.mark.parametrize("density", [0.0, 0.05, 0.35, 1.0])
+def test_dilate_7_matches_pil_max_filter_bit_for_bit(shape_hw, density):
+    rng = np.random.default_rng(shape_hw[0] * 1000 + shape_hw[1] * 10 + int(density * 100))
+    mask = rng.random(shape_hw) < density
+    expected = (
+        np.asarray(Image.fromarray(mask.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(7)))
+        > 0
+    )
+    assert np.array_equal(_dilate_7(mask), expected)
+
+
+@pytest.mark.parametrize("shape_hw", [(1, 1), (1, 10), (10, 1), (7, 7), (32, 24), (60, 45)])
+@pytest.mark.parametrize("density", [0.0, 0.08, 0.35, 0.6, 1.0])
+def test_components_matches_pixel_dfs_oracle_and_order(shape_hw, density):
+    rng = np.random.default_rng(shape_hw[0] * 997 + shape_hw[1] * 31 + int(density * 100))
+    mask = rng.random(shape_hw) < density
+    assert _components(mask) == _scalar_components(mask)
+
+
+def test_calm_art_search_reuses_scored_grid_with_identical_results():
+    rng = random.Random(7)
+    safety = _random_map(rng, with_edge=True)
+    panel = Box(0.02 * ASPECT, 0.02, 0.9 * ASPECT, 0.9)
+    zones = [
+        Box(panel.x, panel.y, panel.width, panel.height * 0.28),
+        Box(panel.x, panel.y + panel.height * 0.32, panel.width, panel.height * 0.2),
+    ]
+    search = CalmArtSearch(zones, safety, ASPECT, panel)
+    sizes = [Box(0, 0, 0.14, 0.07), Box(0, 0, 0.22, 0.10)]
+    for size in sizes:
+        for edge in (None, "bottom"):
+            for occupied in (
+                [],
+                [Box(panel.x + 0.01, panel.y + 0.01, 0.12, 0.06)],
+                [
+                    Box(panel.x + 0.01, panel.y + 0.01, 0.12, 0.06),
+                    Box(panel.x + 0.2, panel.y + 0.02, 0.14, 0.08),
+                ],
+            ):
+                preferred = Box(
+                    panel.x + rng.uniform(0, 0.6) * panel.width,
+                    panel.y + rng.uniform(0, 0.6) * panel.height,
+                    size.width,
+                    size.height,
+                )
+                floor = rng.choice([(-math.inf, -math.inf), (panel.y + 0.05, panel.x)])
+                assert search.place(
+                    size, occupied, 0.012, edge, floor, preferred
+                ) == scalar_place_in_calm_art(
+                    size, zones, occupied, 0.012, edge, floor, preferred, safety, ASPECT, panel
+                )
+                assert search.place(
+                    size, occupied, 0.012, edge, floor, preferred, search_zones=False
+                ) == scalar_place_in_calm_art(
+                    size, [], occupied, 0.012, edge, floor, preferred, safety, ASPECT, panel
+                )
+
+
+def test_select_font_cache_returns_fresh_mutable_flags():
+    font_a, flags_a = select_font("Hello world!")
+    flags_a.append("mutated_by_caller")
+    font_b, flags_b = select_font("Hello world!")
+    assert font_a == font_b == "comic-neue-v1"
+    assert flags_b == []
+
+
+def _four_utterance_panel_doc() -> LetteringDocument:
+    fixtures = Path(__file__).parents[1] / "fixtures/lettering"
+    doc = json.loads((fixtures / "multiple-speakers.input.json").read_bytes())
+    panel = doc["panels"][0]
+    u0, u1 = panel["utterances"][0], panel["utterances"][1]
+    u2 = json.loads(json.dumps(u0))
+    u2.update(
+        utterance_id="u-3",
+        order=2,
+        text="Wait until the signal flashes from the harbor tower!",
+    )
+    u3 = json.loads(json.dumps(u1))
+    u3.update(
+        utterance_id="u-4",
+        order=3,
+        kind="caption",
+        text="Meanwhile, beneath the lantern-lit bridge...",
+    )
+    panel["utterances"] = [u0, u1, u2, u3]
+    panel["rect"] = {"x": 0.05, "y": 0.05, "width": 0.9, "height": 0.45}
+    panel["reserved_zones"] = [{"x": 0.06, "y": 0.06, "width": 0.88, "height": 0.25}]
+    doc["panels"] = [panel]
+    return LetteringDocument.model_validate(doc)
+
+
+def test_layout_page_cached_search_matches_uncached_scalar_search_bit_for_bit(monkeypatch):
+    """Cached per-panel search and permutation memoization must be byte-identical to uncached runs."""
+    fixtures = Path(__file__).parents[1] / "fixtures/lettering"
+    live3_raw = json.loads((fixtures / "live-3/lettering-01.json").read_bytes())
+    live3_doc = LetteringDocument.model_validate(live3_raw.get("input", live3_raw))
+    live3_art = (fixtures / "live-3/finished-art-01.jpg").read_bytes()
+
+    corpus_data = json.loads((fixtures / "corpus/live-2.json").read_bytes())
+    corpus_doc = LetteringDocument.model_validate(corpus_data["document"])
+    corpus_art = (fixtures / "corpus/live-2.jpg").read_bytes()
+    corpus_subjects = [
+        Subject(Box(*item["rect"]), item["kind"], item["confidence"], item["character"])
+        for item in corpus_data["subjects"]
+    ]
+
+    devanagari_doc = LetteringDocument.model_validate(
+        json.loads((fixtures / "unicode-devanagari.input.json").read_bytes())
+    )
+    four_utt_doc = _four_utterance_panel_doc()
+
+    cases = [
+        ("four-utt-noart", four_utt_doc, None, None),
+        ("four-utt-art", four_utt_doc, live3_art, None),
+        ("live3-noart", live3_doc, None, None),
+        ("live3-art", live3_doc, live3_art, None),
+        ("corpus-live2-subjects", corpus_doc, corpus_art, corpus_subjects),
+        ("devanagari-noart", devanagari_doc, None, None),
+    ]
+
+    optimized = {
+        name: layout_bytes(layout_page(doc, art_image=art, subjects=subs))
+        for name, doc, art, subs in cases
+    }
+
+    class _UncachedSearch:
+        def __init__(self, zones, safety, aspect, panel):
+            self._zones = list(zones)
+            self._safety = safety
+            self._aspect = aspect
+            self._panel = panel
+
+        def place(
+            self,
+            size,
+            occupied,
+            gap,
+            edge,
+            floor,
+            preferred,
+            *,
+            search_zones=True,
+        ):
+            return place_in_calm_art(
+                size,
+                self._zones if search_zones else [],
+                list(occupied),
+                gap,
+                edge,
+                floor,
+                preferred,
+                self._safety,
+                self._aspect,
+                self._panel,
+            )
+
+    monkeypatch.setattr(lettering, "CalmArtSearch", _UncachedSearch)
+    for name, doc, art, subs in cases:
+        uncached = layout_bytes(layout_page(doc, art_image=art, subjects=subs))
+        assert optimized[name] == uncached, name
+
+    # Also verify a full art-aware page end-to-end against the scalar oracle.
+    class _ScalarSearch(_UncachedSearch):
+        def place(self, size, occupied, gap, edge, floor, preferred, *, search_zones=True):
+            return scalar_place_in_calm_art(
+                size,
+                self._zones if search_zones else [],
+                list(occupied),
+                gap,
+                edge,
+                floor,
+                preferred,
+                self._safety,
+                self._aspect,
+                self._panel,
+            )
+
+    monkeypatch.setattr(lettering, "CalmArtSearch", _ScalarSearch)
+    assert optimized["live3-art"] == layout_bytes(layout_page(live3_doc, art_image=live3_art))

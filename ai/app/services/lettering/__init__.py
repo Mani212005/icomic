@@ -24,6 +24,7 @@ from .art_safety import (
     HARD_MARGIN,
     SIZE_COST,
     ArtSafetyMap,
+    CalmArtSearch,
     Subject,
     analyze_art,
     place_in_calm_art,
@@ -195,11 +196,30 @@ def _draft_candidates(
         widths = (0.62, 0.55, 0.48, 0.38)
     else:
         widths = (None,)
-    return [
-        _draft(utterance, panel, zones, config, size, width)
-        for size in _font_sizes(utterance, config)
-        for width in widths
-    ]
+    candidates: list[Draft] = []
+    seen: set[tuple[float, Box, tuple[str, ...]]] = set()
+    for size in _font_sizes(utterance, config):
+        for width in widths:
+            draft = _draft(utterance, panel, zones, config, size, width)
+            key = (draft.size, draft.box, tuple(text for text, _ in draft.runs))
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append(draft)
+    return candidates
+
+
+def _ink_boxes(d: Draft, box: Box | None = None) -> list[Box]:
+    b = d.box if box is None else box
+    top = min(r.ink.y + i * d.step for i, (_, r) in enumerate(d.runs))
+    bottom = max(r.ink.bottom + i * d.step for i, (_, r) in enumerate(d.runs))
+    start = b.y + (b.height - (bottom - top)) / 2 - top
+    boxes = []
+    for i, (_, run) in enumerate(d.runs):
+        x = b.x + (b.width - run.ink.width) / 2 - run.ink.x
+        y = start + i * d.step
+        boxes.append(Box(x + run.ink.x, y + run.ink.y, run.ink.width, run.ink.height))
+    return boxes
 
 
 def _lines(d: Draft, aspect: float) -> tuple[list[LetteringTextLine], list[Box]]:
@@ -235,18 +255,23 @@ def _lines(d: Draft, aspect: float) -> tuple[list[LetteringTextLine], list[Box]]
     return lines, boxes
 
 
-def _text_fits(draft: Draft, aspect: float, padding: float) -> bool:
-    _, ink_boxes = _lines(draft, aspect)
+def _text_fits_at(draft: Draft, box: Box, padding: float) -> bool:
+    ink_boxes = _ink_boxes(draft, box)
     inner = Box(
-        draft.box.x + padding,
-        draft.box.y + padding,
-        max(1e-9, draft.box.width - 2 * padding),
-        max(1e-9, draft.box.height - 2 * padding),
+        box.x + padding,
+        box.y + padding,
+        max(1e-9, box.width - 2 * padding),
+        max(1e-9, box.height - 2 * padding),
     )
-    return all(inner.contains(box) for box in ink_boxes) and (
+    return all(inner.contains(ink) for ink in ink_boxes) and (
         draft.utterance.kind not in {"speech", "thought"}
-        or all(ellipse_contains(draft.box, box) for box in ink_boxes)
+        or all(ellipse_contains(box, ink) for ink in ink_boxes)
     )
+
+
+def _text_fits(draft: Draft, aspect: float, padding: float) -> bool:
+    del aspect
+    return _text_fits_at(draft, draft.box, padding)
 
 
 def _tail(
@@ -403,6 +428,7 @@ def _fallback_drafts(
     safety: ArtSafetyMap,
     hard: list[Box],
     speaker_face: Box | None = None,
+    art_search: CalmArtSearch | None = None,
 ) -> list[Draft]:
     """Place a line that found no calm slot: split caption, then a margin strip.
 
@@ -417,24 +443,36 @@ def _fallback_drafts(
         for part in parts:
             best = None
             for candidate in _draft_candidates(part, panel, [wide], cfg):
-                box, cost = place_in_calm_art(
-                    candidate.box,
-                    [],
-                    occupied,
-                    cfg.gap,
-                    None,
-                    (-math.inf, -math.inf),
-                    Box(panel.x, panel.y, candidate.box.width, candidate.box.height),
-                    safety,
-                    aspect,
-                    panel,
-                )
+                preferred = Box(panel.x, panel.y, candidate.box.width, candidate.box.height)
+                if art_search is not None:
+                    box, cost = art_search.place(
+                        candidate.box,
+                        occupied,
+                        cfg.gap,
+                        None,
+                        (-math.inf, -math.inf),
+                        preferred,
+                        search_zones=False,
+                    )
+                else:
+                    box, cost = place_in_calm_art(
+                        candidate.box,
+                        [],
+                        occupied,
+                        cfg.gap,
+                        None,
+                        (-math.inf, -math.inf),
+                        preferred,
+                        safety,
+                        aspect,
+                        panel,
+                    )
                 if box is None:
                     continue
-                candidate.box = box
-                if not _text_fits(candidate, aspect, cfg.padding):
+                if not _text_fits_at(candidate, box, cfg.padding):
                     continue
                 if best is None or cost < best.cost:
+                    candidate.box = box
                     candidate.cost = cost
                     best = candidate
             if best is None:
@@ -599,19 +637,56 @@ def _layout_panel(
                     break
     pinned = [draft.box for draft in pinned_drafts]
     automatic = [d for d in drafts if d.utterance.utterance_id not in pinned_ids]
+    art_search = CalmArtSearch(zones, art_safety, aspect, p) if art_safety else None
+    candidates_by_id = {
+        d.utterance.utterance_id: _draft_candidates(d.utterance, p, zones, cfg) for d in automatic
+    }
+    own_face_by_id = {
+        d.utterance.utterance_id: (
+            named_speaker_face(d.utterance) if d.utterance.kind in {"speech", "thought"} else None
+        )
+        for d in automatic
+    }
+    placement_cache: dict[tuple[str, frozenset[Box]], Draft | None] = {}
 
-    def arrange(order: tuple[Draft, ...]):
-        blockers = pinned[:]
-        chosen: list[Draft] = []
-        for original in order:
-            u = original.utterance
-            edge = u.caption_edge if u.kind in {"caption", "narration"} else None
-            selected = None
-            best_objective = math.inf
-            requested = (
-                cfg.font_size * (u.placement.size_scale or 1) if u.placement else cfg.font_size
+    def place_one(original: Draft, blockers: list[Box]) -> Draft | None:
+        u = original.utterance
+        cache_key = (u.utterance_id, frozenset(blockers))
+        if cache_key in placement_cache:
+            return placement_cache[cache_key]
+        edge = u.caption_edge if u.kind in {"caption", "narration"} else None
+        best_draft: Draft | None = None
+        best_box: Box | None = None
+        best_objective = math.inf
+        requested = cfg.font_size * (u.placement.size_scale or 1) if u.placement else cfg.font_size
+        own_face = own_face_by_id[u.utterance_id]
+        speaker_anchor_x: float | None = None
+        if (
+            own_face is None
+            and u.kind in {"speech", "thought"}
+            and panel_faces
+            and u.speaker_anchor
+        ):
+            speaker_anchor = u.speaker_anchor
+            speaker_anchor_x = (
+                p.x + speaker_anchor[0] * p.width
+                if isinstance(speaker_anchor, tuple)
+                else _local_point(speaker_anchor, p)[0]
             )
-            for candidate_draft in _draft_candidates(u, p, zones, cfg):
+        for candidate_draft in candidates_by_id[u.utterance_id]:
+            if art_safety and own_face is not None:
+                # Sit above the speaker's own face so the tail points straight at it.
+                face_x, face_top = own_face.center[0] * aspect, own_face.y
+                preferred = Box(
+                    min(
+                        max(p.x, face_x - candidate_draft.box.width / 2),
+                        p.right - candidate_draft.box.width,
+                    ),
+                    max(p.y, face_top - candidate_draft.box.height - cfg.gap),
+                    candidate_draft.box.width,
+                    candidate_draft.box.height,
+                )
+            else:
                 preferred = place(
                     candidate_draft.box, zones, blockers, cfg.gap, edge, (-math.inf, -math.inf)
                 )
@@ -623,7 +698,6 @@ def _layout_panel(
                     preferred = Box(
                         top.x, top.y, candidate_draft.box.width, candidate_draft.box.height
                     )
-                own_face = named_speaker_face(u) if u.kind in {"speech", "thought"} else None
                 if own_face is not None:
                     # Sit above the speaker's own face so the tail points straight at it.
                     face_x, face_top = own_face.center[0] * aspect, own_face.y
@@ -637,13 +711,8 @@ def _layout_panel(
                         preferred.height,
                     )
                 elif u.kind in {"speech", "thought"} and panel_faces:
-                    speaker_anchor = u.speaker_anchor
-                    if speaker_anchor:
-                        speaker_x = (
-                            p.x + speaker_anchor[0] * p.width
-                            if isinstance(speaker_anchor, tuple)
-                            else _local_point(speaker_anchor, p)[0]
-                        )
+                    if speaker_anchor_x is not None:
+                        speaker_x = speaker_anchor_x
                     else:
                         speaker_face = min(
                             panel_faces,
@@ -666,37 +735,53 @@ def _layout_panel(
                         side_candidate.overlaps(blocker, cfg.gap) for blocker in blockers
                     ):
                         preferred = side_candidate
-                objective = 0.0
-                if art_safety:
-                    candidate, cost = place_in_calm_art(
-                        candidate_draft.box,
-                        zones,
-                        blockers,
-                        cfg.gap,
-                        edge,
-                        (-math.inf, -math.inf),
-                        preferred,
-                        art_safety,
-                        aspect,
-                        p,
-                    )
-                    if candidate is None:
-                        continue
-                    shortfall = max(0.0, requested - candidate_draft.size) / max(
-                        requested - cfg.minimum_font_size, 1e-9
-                    )
-                    objective = cost + SIZE_COST * shortfall
-                else:
-                    candidate = preferred
-                candidate_draft.box = candidate
-                if not _text_fits(candidate_draft, aspect, cfg.padding):
+            if art_search is not None:
+                candidate, cost = art_search.place(
+                    candidate_draft.box,
+                    blockers,
+                    cfg.gap,
+                    edge,
+                    (-math.inf, -math.inf),
+                    preferred,
+                )
+                if candidate is None:
                     continue
-                if not art_safety:
-                    selected = candidate_draft
-                    break
-                if objective < best_objective:
-                    best_objective, selected = objective, candidate_draft
-                    candidate_draft.cost = objective
+                shortfall = max(0.0, requested - candidate_draft.size) / max(
+                    requested - cfg.minimum_font_size, 1e-9
+                )
+                objective = cost + SIZE_COST * shortfall
+                if objective >= best_objective:
+                    continue
+                if not _text_fits_at(candidate_draft, candidate, cfg.padding):
+                    continue
+                best_objective, best_draft, best_box = objective, candidate_draft, candidate
+            else:
+                if not _text_fits_at(candidate_draft, preferred, cfg.padding):
+                    continue
+                best_draft, best_box = candidate_draft, preferred
+                break
+        selected = (
+            Draft(
+                best_draft.utterance,
+                best_box,
+                best_draft.font_id,
+                best_draft.size,
+                best_draft.runs,
+                best_draft.step,
+                list(best_draft.flags),
+                best_objective if art_safety else 0.0,
+            )
+            if best_draft is not None and best_box is not None
+            else None
+        )
+        placement_cache[cache_key] = selected
+        return selected
+
+    def arrange(order: tuple[Draft, ...]):
+        blockers = pinned[:]
+        chosen: list[Draft] = []
+        for original in order:
+            selected = place_one(original, blockers)
             if selected is None:
                 continue
             chosen.append(selected)
@@ -709,7 +794,7 @@ def _layout_panel(
     arrangements = [arranged for order in orders if (arranged := arrange(order)) is not None]
     chosen: list[Draft] = []
     if arrangements:
-        chosen = max(
+        winner = max(
             arrangements,
             # Rounded so that mirrored arrangements tie identically on every platform and
             # the first order in reading order wins, rather than float rounding noise.
@@ -720,6 +805,20 @@ def _layout_panel(
                 round(-sum(d.box.width * d.box.height for d in arrangement), 9),
             ),
         )
+        chosen = [
+            Draft(
+                d.utterance,
+                d.box,
+                d.font_id,
+                d.size,
+                d.runs,
+                d.step,
+                list(d.flags),
+                d.cost,
+                d.fallback,
+            )
+            for d in winner
+        ]
     placed_ids = {d.utterance.utterance_id for d in chosen}
     # No line is left unplaced: shrink (done above), split a caption into two, then a margin
     # strip or the least-bad free slot, flagged for review only if it still touches a subject.
@@ -727,9 +826,7 @@ def _layout_panel(
         # Without any art pixels or boxes the zones stay hard and the old review flags apply.
         if d.utterance.utterance_id in placed_ids or not art_safety:
             continue
-        own_face = (
-            named_speaker_face(d.utterance) if d.utterance.kind in {"speech", "thought"} else None
-        )
+        own_face = own_face_by_id[d.utterance.utterance_id]
         extra = _fallback_drafts(
             d.utterance,
             p,
@@ -739,6 +836,7 @@ def _layout_panel(
             art_safety,
             hard_boxes,
             own_face,
+            art_search,
         )
         chosen.extend(extra)
         if extra:
