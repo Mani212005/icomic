@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createFontStore, defaultFontStore, loadComic, loadDevanagari, neededFonts, needsComic, needsDevanagari } from '../src/lib/lettering/fonts.js';
+import { createFontStore, defaultFontStore, neededFonts } from '../src/lib/lettering/fonts.js';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/lettering.json', import.meta.url), 'utf8'));
 
@@ -54,11 +54,11 @@ test('createFontStore deduplicates concurrent loads, caches results, and retries
 
 test('neededFonts and default lazy loaders resolve local glyph tables hermetically', async () => {
 	assert.deepEqual(neededFonts(fixture.layout), ['comic-neue-v1']);
-	assert.equal(needsComic(fixture.layout), true);
-	assert.equal(needsDevanagari(fixture.layout), false);
+	assert.equal(neededFonts(fixture.layout).includes('comic-neue-v1'), true);
+	assert.equal(neededFonts(fixture.layout).includes('noto-devanagari-v1'), false);
 	assert.deepEqual(neededFonts({ bubbles: [] }), []);
 
-	const [comic, devanagari] = await Promise.all([loadComic(), loadDevanagari()]);
+	const [comic, devanagari] = await Promise.all([defaultFontStore.load('comic-neue-v1'), defaultFontStore.load('noto-devanagari-v1')]);
 	assert.equal(typeof comic.units_per_em, 'number');
 	assert.ok(Object.keys(comic.paths).length > 100);
 	assert.equal(typeof devanagari.units_per_em, 'number');

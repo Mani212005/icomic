@@ -45,7 +45,3 @@ export const neededFonts = (layout) => {
 	}
 	return [...ids];
 };
-export const needsComic = (layout) => neededFonts(layout).includes('comic-neue-v1');
-export const needsDevanagari = (layout) => neededFonts(layout).includes('noto-devanagari-v1');
-export const loadComic = () => defaultFontStore.load('comic-neue-v1');
-export const loadDevanagari = () => defaultFontStore.load('noto-devanagari-v1');
