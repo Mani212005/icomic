@@ -200,3 +200,104 @@ def test_finish_pixels_reports_unchanged_for_off_and_empty_mask() -> None:
     assert finish_pixels(source, seed=1, strength="off") is None
     empty = _encode(Image.new("L", (40, 40), 0))
     assert finish_pixels(source, seed=1, art_mask=empty) is None
+
+
+def _rgba_painted(width: int, height: int) -> Image.Image:
+    base = _painted(width, height).convert("RGBA")
+    alpha = np.full((height, width), 255, dtype=np.uint8)
+    alpha[: height // 3, : width // 3] = 0
+    alpha[height // 3 : 2 * height // 3, width // 3 :] = 173
+    base.putalpha(Image.fromarray(alpha, "L"))
+    return base
+
+
+def _reference_endpoint_jpeg(
+    source: bytes, page_id: str, preset: str, strength: FinishStrength
+) -> bytes:
+    finished = finish_image(source, seed=page_seed(f"{page_id}/{preset}"), strength=strength)
+    output = BytesIO()
+    _decode(finished).convert("RGB").save(output, format="JPEG", quality=92, optimize=True)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("preset", "strength"),
+    [
+        ("print", FinishStrength.PRINT),
+        ("print-plus", FinishStrength.PLUS),
+        ("print-heavy", FinishStrength.HEAVY),
+    ],
+)
+def test_finish_page_endpoint_matches_finish_image_round_trip_bytes(
+    preset: str, strength: FinishStrength
+) -> None:
+    sources = {
+        "rgb-png": _encode(_painted(96, 128), "PNG"),
+        "rgba-png": _encode(_rgba_painted(96, 128), "PNG"),
+        "gray-png": _encode(_painted(83, 117).convert("L"), "PNG"),
+        "odd-rgb-png": _encode(_painted(83, 117), "PNG"),
+        "jpeg": _encode(_painted(96, 128), "JPEG"),
+        "webp": _encode(_painted(96, 128), "WEBP"),
+    }
+    page_id = "2e6aa8c0-318d-4571-b1cd-2be622d35b48"
+    storage = FakeStorageAdapter()
+    app = create_app()
+    app.state.storage_adapter = storage
+    app.state.media_fetch_adapter = type("Media", (), {"fetch": lambda self, url: sources[url]})()
+
+    with TestClient(app) as client:
+        for name, source in sources.items():
+            expected = _reference_endpoint_jpeg(source, page_id, preset, strength)
+            response = client.post(
+                "/internal/v1/finish-page-image",
+                json={"page_id": page_id, "image_url": name, "finish_preset": preset},
+            )
+            assert response.status_code == 200, f"{name}/{preset}: {response.text}"
+            key = response.json()["image_url"].split("/storage/fake/")[-1]
+            actual = storage.get(key)
+            assert actual == expected, f"byte mismatch for {name}/{preset}"
+            assert sha256(actual).hexdigest() in key
+
+
+def test_finish_page_endpoint_skips_png_encode_and_keeps_lossy_encode(monkeypatch) -> None:
+    page_id = "2e6aa8c0-318d-4571-b1cd-2be622d35b48"
+    png_source = _encode(_painted(96, 128), "PNG")
+    jpeg_source = _encode(_painted(96, 128), "JPEG")
+    expected_png = _reference_endpoint_jpeg(png_source, page_id, "print", FinishStrength.PRINT)
+    expected_jpeg = _reference_endpoint_jpeg(
+        jpeg_source, page_id, "print-plus", FinishStrength.PLUS
+    )
+
+    storage = FakeStorageAdapter()
+    app = create_app()
+    app.state.storage_adapter = storage
+    sources = {"page.png": png_source, "page.jpg": jpeg_source}
+    app.state.media_fetch_adapter = type("Media", (), {"fetch": lambda self, url: sources[url]})()
+
+    real_encode_finished = finish_layer.encode_finished
+    encoded_formats: list[str] = []
+
+    def spy_encode_finished(image: Image.Image, image_format: str) -> bytes:
+        encoded_formats.append(image_format)
+        return real_encode_finished(image, image_format)
+
+    monkeypatch.setattr(finish_layer, "encode_finished", spy_encode_finished)
+
+    with TestClient(app) as client:
+        png_resp = client.post(
+            "/internal/v1/finish-page-image",
+            json={"page_id": page_id, "image_url": "page.png", "finish_preset": "print"},
+        )
+        assert png_resp.status_code == 200
+        assert encoded_formats == []
+        png_key = png_resp.json()["image_url"].split("/storage/fake/")[-1]
+        assert storage.get(png_key) == expected_png
+
+        jpeg_resp = client.post(
+            "/internal/v1/finish-page-image",
+            json={"page_id": page_id, "image_url": "page.jpg", "finish_preset": "print-plus"},
+        )
+        assert jpeg_resp.status_code == 200
+        assert encoded_formats == ["JPEG"]
+        jpeg_key = jpeg_resp.json()["image_url"].split("/storage/fake/")[-1]
+        assert storage.get(jpeg_key) == expected_jpeg

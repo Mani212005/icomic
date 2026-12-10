@@ -21,7 +21,8 @@ from PIL import Image
 from ..adapters.storage.port import StoragePort
 from ..gen.models import PageExportItem, PdfLetteringWarning
 from .errors import ExportIncompleteError
-from .finish_layer import FinishStrength, encode_finished, finish_pixels, page_seed
+from .finish_layer import FinishStrength, page_seed
+from .finish_layer import finished_display_jpeg as _finished_display_jpeg
 from .lettering.pdf import PdfLettering, eligibility
 from .png_zip import build_png_zip
 
@@ -160,27 +161,6 @@ def _image_extension(data: bytes) -> str | None:
     if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         return "webp"
     return None
-
-
-def _finished_display_jpeg(image_bytes: bytes, seed: int, strength: FinishStrength) -> bytes:
-    """Finish a page and encode it as the JPEG display copy embedded in the PDF."""
-    finished = finish_pixels(image_bytes, seed=seed, strength=strength)
-    if finished is None:
-        image = _decode(image_bytes)
-    else:
-        image, image_format = finished
-        if image_format.upper() != "PNG":
-            # Lossy source formats are re-encoded by the finisher; keep that generation loss.
-            image = _decode(encode_finished(image, image_format))
-    display_output = BytesIO()
-    image.convert("RGB").save(display_output, format="JPEG", quality=92, optimize=True)
-    return display_output.getvalue()
-
-
-def _decode(data: bytes) -> Image.Image:
-    with Image.open(BytesIO(data)) as source:
-        source.load()
-        return source.copy()
 
 
 def _image_object(

@@ -89,6 +89,31 @@ def encode_finished(image: Image.Image, image_format: str) -> bytes:
     return output.getvalue()
 
 
+def finished_display_jpeg(
+    image_bytes: bytes,
+    seed: int | str,
+    strength: FinishStrength | str = FinishStrength.PRINT,
+) -> bytes:
+    """Finish a page and encode it as a JPEG display copy without a PNG round trip."""
+    finished = finish_pixels(image_bytes, seed=seed, strength=strength)
+    if finished is None:
+        image = _decode(image_bytes)
+    else:
+        image, image_format = finished
+        if image_format.upper() != "PNG":
+            # Lossy source formats are re-encoded by the finisher; keep that generation loss.
+            image = _decode(encode_finished(image, image_format))
+    display_output = BytesIO()
+    image.convert("RGB").save(display_output, format="JPEG", quality=92, optimize=True)
+    return display_output.getvalue()
+
+
+def _decode(data: bytes) -> Image.Image:
+    with Image.open(BytesIO(data)) as source:
+        source.load()
+        return source.copy()
+
+
 def finish_pixels(
     image_bytes: bytes,
     *,
