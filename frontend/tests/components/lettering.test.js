@@ -5,10 +5,19 @@ import Layer from '../../src/lib/lettering/LetteringLayer.svelte';
 import Preview from '../../src/lib/lettering/LetteringPreview.svelte';
 import Editor from '../../src/lib/editor/ComicEditor.svelte';
 import { LetteringSession } from '../../src/lib/lettering/session.js';
+import { createFontStore } from '../../src/lib/lettering/fonts.js';
+import comicFont from '../../src/lib/lettering/fonts/comic-neue-v1.json';
+import devanagariFont from '../../src/lib/lettering/fonts/noto-devanagari-v1.json';
 import { MockApiClient } from '../../src/lib/api/mockClient.js';
 import { movedOverride, previewOverride } from '../../src/lib/lettering/geometry.js';
 import fixture from '../fixtures/lettering.json';
 import devanagari from '../../../ai/tests/fixtures/lettering/unicode-devanagari.golden.json';
+
+function deferred() {
+	let resolve, reject;
+	const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+	return { promise, resolve, reject };
+}
 
 const speech = 'overlay-panel-dialogue-0';
 const page = { id: 'overlay-fixture', chapter_id: 'chap-1', lettering_mode: 'overlay', draft_image_url: '/mock/draft.svg', draft_approved_at: '2026-11-06T00:00:01Z', updated_at: '2026-11-06T00:00:00Z' };
@@ -27,17 +36,86 @@ async function ready(view) {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('serialized vector rendering', () => {
-	it('snapshots exact paths, glyph origins, inside strokes and a seamless tail', () => {
+	it('snapshots exact paths, glyph origins, inside strokes and a seamless tail', async () => {
 		const { container } = render(Layer, { layout: fixture.layout, idPrefix: 'fixture' });
+		const expectedGlyphs = fixture.layout.bubbles.flatMap((b) => b.lines.flatMap((l) => l.glyphs)).length;
+		await waitFor(() => expect(container.querySelectorAll('[data-line] path')).toHaveLength(expectedGlyphs));
+		expect(container.querySelector('svg').getAttribute('visibility')).toBeNull();
 		expect(container.innerHTML).toMatchSnapshot();
 		expect(container.querySelector('svg').getAttribute('preserveAspectRatio')).toBe('none');
 		expect(container.querySelectorAll('text')).toHaveLength(0);
-		expect(container.querySelectorAll('[data-line] path')).toHaveLength(fixture.layout.bubbles.flatMap((b) => b.lines.flatMap((l) => l.glyphs)).length);
+		expect(container.querySelectorAll('[data-line] path')).toHaveLength(expectedGlyphs);
+	});
+	it('lazy-loads comic-neue via an injected loader, hides the layer until glyphs load, and matches exact output', async () => {
+		const pendingComic = deferred();
+		const loadComic = vi.fn(() => pendingComic.promise);
+		const loadDevanagari = vi.fn();
+		const fontStore = createFontStore({ 'comic-neue-v1': loadComic, 'noto-devanagari-v1': loadDevanagari });
+		const expectedGlyphs = fixture.layout.bubbles.flatMap((b) => b.lines.flatMap((l) => l.glyphs)).length;
+
+		const first = render(Layer, { layout: fixture.layout, idPrefix: 'fixture', fontStore });
+		expect(loadComic).toHaveBeenCalledTimes(1);
+		expect(loadDevanagari).not.toHaveBeenCalled();
+		expect(first.container.querySelector('svg').getAttribute('visibility')).toBe('hidden');
+		expect(first.container.querySelectorAll('[data-line] path')).toHaveLength(0);
+
+		pendingComic.resolve(comicFont);
+		await waitFor(() => expect(first.container.querySelector('svg').getAttribute('visibility')).toBeNull());
+		expect(first.container.querySelectorAll('[data-line] path')).toHaveLength(expectedGlyphs);
+
+		// Once cached in the store, subsequent renders are visible immediately without reloading.
+		const second = render(Layer, { layout: fixture.layout, idPrefix: 'fixture', fontStore });
+		expect(loadComic).toHaveBeenCalledTimes(1);
+		expect(second.container.querySelector('svg').getAttribute('visibility')).toBeNull();
+		expect(second.container.querySelectorAll('[data-line] path')).toHaveLength(expectedGlyphs);
+		expect(second.container.innerHTML).toBe(first.container.innerHTML);
+
+		// Matches the default lazy loader output byte-for-byte.
+		const defaultView = render(Layer, { layout: fixture.layout, idPrefix: 'fixture' });
+		await waitFor(() => expect(defaultView.container.querySelector('svg').getAttribute('visibility')).toBeNull());
+		expect(first.container.innerHTML).toBe(defaultView.container.innerHTML);
+	});
+	it('keeps a mixed-font layer hidden until every required font has loaded', async () => {
+		const pendingComic = deferred();
+		const pendingDevanagari = deferred();
+		const loadComic = vi.fn(() => pendingComic.promise);
+		const loadDevanagari = vi.fn(() => pendingDevanagari.promise);
+		const fontStore = createFontStore({ 'comic-neue-v1': loadComic, 'noto-devanagari-v1': loadDevanagari });
+		const mixedLayout = {
+			...fixture.layout,
+			bubbles: [fixture.layout.bubbles[0], devanagari.bubbles[0]]
+		};
+		const expectedGlyphs = mixedLayout.bubbles.flatMap((b) => b.lines.flatMap((l) => l.glyphs)).length;
+
+		const { container } = render(Layer, { layout: mixedLayout, idPrefix: 'mixed', fontStore });
+		expect(loadComic).toHaveBeenCalledTimes(1);
+		expect(loadDevanagari).toHaveBeenCalledTimes(1);
+		expect(container.querySelector('svg').getAttribute('visibility')).toBe('hidden');
+
+		pendingComic.resolve(comicFont);
+		await tick();
+		await Promise.resolve();
+		await tick();
+		expect(container.querySelector('svg').getAttribute('visibility')).toBe('hidden');
+
+		pendingDevanagari.resolve(devanagariFont);
+		await waitFor(() => expect(container.querySelector('svg').getAttribute('visibility')).toBeNull());
+		expect(container.querySelectorAll('[data-line] path')).toHaveLength(expectedGlyphs);
+	});
+	it('renders an empty layout immediately without loading any font', () => {
+		const loadComic = vi.fn();
+		const loadDevanagari = vi.fn();
+		const fontStore = createFontStore({ 'comic-neue-v1': loadComic, 'noto-devanagari-v1': loadDevanagari });
+		const { container } = render(Layer, { layout: { ...fixture.layout, bubbles: [] }, idPrefix: 'empty', fontStore });
+		expect(container.querySelector('svg').getAttribute('visibility')).toBeNull();
+		expect(loadComic).not.toHaveBeenCalled();
+		expect(loadDevanagari).not.toHaveBeenCalled();
 	});
 	it('loads complex-script glyph IDs without browser reshaping', async () => {
 		const { container } = render(Layer, { layout: devanagari });
 		const expectedLines = devanagari.bubbles.flatMap((bubble) => bubble.lines);
 		await waitFor(() => expect(container.querySelectorAll('[data-line] path').length).toBe(expectedLines.flatMap((line) => line.glyphs).length));
+		expect(container.querySelector('svg').getAttribute('visibility')).toBeNull();
 		const renderedLines = [...container.querySelectorAll('[data-line]')];
 		expect(renderedLines.map((line) => line.dataset.line)).toEqual(expectedLines.map((line) => line.text));
 		for (const [index, line] of expectedLines.entries()) {
