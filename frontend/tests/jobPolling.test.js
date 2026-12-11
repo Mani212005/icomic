@@ -228,7 +228,14 @@ test('pollJob rides out a busy API (429, 503) instead of failing a healthy job',
 	assert.equal(calls, 3);
 });
 
-test('pollJob polls a long job less often, up to its ceiling', async () => {
+test('pollJob polls a long job less often, up to its ceiling', async (t) => {
+	let now = 0;
+	t.mock.method(Date, 'now', () => now);
+	t.mock.method(globalThis, 'setTimeout', (resolve, delay) => {
+		now += delay;
+		queueMicrotask(resolve);
+	});
+
 	const stamps = [];
 	const mockClient = {
 		async getJob(id) {
@@ -240,4 +247,5 @@ test('pollJob polls a long job less often, up to its ceiling', async () => {
 	const gaps = stamps.slice(1).map((t, i) => t - stamps[i]);
 	assert.ok(gaps[gaps.length - 1] >= gaps[0], `gaps should not shrink: ${gaps}`);
 	assert.ok(Math.max(...gaps) < 60, `gaps stay under the ceiling: ${gaps}`);
+	assert.deepEqual(gaps, [4, 6, 9, 13.5, 20, 20, 20]);
 });
