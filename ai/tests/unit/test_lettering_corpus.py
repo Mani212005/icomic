@@ -6,6 +6,7 @@ bubble or caption over a marked subject, no review flag, a clean PDF export deci
 that point at the speaker's own face.
 """
 
+import functools
 import json
 import math
 from hashlib import sha256
@@ -17,8 +18,9 @@ import pytest
 from PIL import Image
 
 from app.gen.models import LetteringDocument, LetteringUtterance, PageLetteringState
+from app.services import lettering
 from app.services.lettering import layout_page, same_character
-from app.services.lettering.art_safety import Subject
+from app.services.lettering.art_safety import Subject, analyze_art
 from app.services.lettering.geometry import Box
 from app.services.lettering.pdf import eligibility
 
@@ -39,19 +41,50 @@ def _subjects(items):
     ]
 
 
+@functools.cache
+def _cached_analyze_art(image_bytes: bytes):
+    safety = analyze_art(image_bytes)
+    for array in (
+        safety.busy_integral,
+        safety.subject_integral,
+        safety.gold_integral,
+        safety.gold_pixel_integral,
+        safety.edge_integral,
+    ):
+        if array is not None:
+            array.setflags(write=False)
+    return safety
+
+
+@pytest.fixture(autouse=True)
+def _reuse_art_analysis(monkeypatch, request):
+    # All corpus and stress tests reuse the same 4 pages (plus 1 noise page).
+    # Keep test_layout_is_deterministic uncached so it exercises fresh analysis end to end.
+    if request.function.__name__ == "test_layout_is_deterministic":
+        return
+    monkeypatch.setattr(lettering, "analyze_art", _cached_analyze_art)
+
+
+@functools.cache
+def _load_fixture_bytes(name, boxes="hand"):
+    data = json.loads((CORPUS / f"{name}.json").read_text())
+    raw_document = json.dumps(data["document"])
+    art = (CORPUS / f"{name}.jpg").read_bytes()
+    marked = tuple(_subjects(data["subjects"]))
+    if boxes == "vision":
+        fed = tuple(_subjects(json.loads((CORPUS / f"{name}.vision.json").read_text())["subjects"]))
+        return raw_document, art, fed, marked
+    return raw_document, art, marked, marked
+
+
 def _load(name, boxes="hand"):
     """The page, its art and the boxes that stand in for the vision step.
 
     `hand` boxes were marked by eye on the art; `vision` boxes are the recorded output of one
     real vision call. Either way the result is also checked against the hand-marked boxes.
     """
-    data = json.loads((CORPUS / f"{name}.json").read_text())
-    document = LetteringDocument.model_validate(data["document"])
-    marked = _subjects(data["subjects"])
-    if boxes == "vision":
-        fed = _subjects(json.loads((CORPUS / f"{name}.vision.json").read_text())["subjects"])
-        return document, (CORPUS / f"{name}.jpg").read_bytes(), fed, marked
-    return document, (CORPUS / f"{name}.jpg").read_bytes(), marked, marked
+    raw_document, art, fed, marked = _load_fixture_bytes(name, boxes)
+    return LetteringDocument.model_validate_json(raw_document), art, list(fed), list(marked)
 
 
 def _bounds(bubble):
@@ -302,14 +335,19 @@ def test_stress_variant_with_real_vision_boxes_never_drops_a_line_or_covers_a_su
         assert not any(_bounds(bubble).overlaps(box) for box in hard)
 
 
-@pytest.mark.parametrize("name", PAGES)
-def test_no_calm_space_art_still_letters_every_line_clear_of_subjects(name):
-    document, _, subjects, _ = _load(name)
+@functools.cache
+def _noise_art() -> bytes:
     noise = np.random.default_rng(7).integers(0, 256, (960, 640, 3), dtype=np.uint8)
     buffer = BytesIO()
     Image.fromarray(noise).save(buffer, format="PNG")
+    return buffer.getvalue()
 
-    result = layout_page(document, art_image=buffer.getvalue(), subjects=subjects)
+
+@pytest.mark.parametrize("name", PAGES)
+def test_no_calm_space_art_still_letters_every_line_clear_of_subjects(name):
+    document, _, subjects, _ = _load(name)
+
+    result = layout_page(document, art_image=_noise_art(), subjects=subjects)
 
     # Detail everywhere leaves no calm slot, but no line may be dropped or cover a subject.
     placed = {b.utterance_id.split("~")[0] for b in result.bubbles}

@@ -111,7 +111,7 @@ class ProviderCostLedger:
                 finally:
                     temporary = self.path.with_suffix(".tmp")
                     with temporary.open("w") as output:
-                        json.dump(self._report(), output, indent=2)
+                        output.write(json.dumps(self._report(), indent=2))
                         output.flush()
                         os.fsync(output.fileno())
                     os.replace(temporary, self.path)
