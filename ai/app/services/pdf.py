@@ -21,10 +21,27 @@ from PIL import Image
 from ..adapters.storage.port import StoragePort
 from ..gen.models import PageExportItem, PdfLetteringWarning
 from .errors import ExportIncompleteError
+from .export_workers import page_results
 from .finish_layer import FinishStrength, page_seed
 from .finish_layer import finished_display_jpeg as _finished_display_jpeg
 from .lettering.pdf import PdfLettering, eligibility
 from .png_zip import build_png_zip
+
+_PRINT_STRENGTHS = {
+    "print": FinishStrength.PRINT,
+    "print-plus": FinishStrength.PLUS,
+    "print-heavy": FinishStrength.HEAVY,
+}
+
+
+def _finish_page(
+    image_bytes: bytes, page_identity: str, preset: str, strength: FinishStrength
+) -> tuple[bytes, str]:
+    display_bytes = _finished_display_jpeg(
+        image_bytes, page_seed(f"{page_identity}/{preset}"), strength
+    )
+    derivative_hash = hashlib.sha256(display_bytes).hexdigest()
+    return display_bytes, f"finishes/{page_identity}/{preset}/{derivative_hash}.jpg"
 
 
 class UnsupportedImageMediaError(ValueError):
@@ -203,6 +220,40 @@ class PdfWriter:
     def _set_object(self, obj_id: int, data: bytes) -> None:
         self.objects[obj_id - 1] = data
 
+    def _finish_pages(self, project_id: str, pages_data: list[dict[str, Any]]) -> None:
+        jobs = {}
+        for idx, page in enumerate(pages_data, start=1):
+            image_bytes = page.get("image_bytes")
+            preset = page.get("finish_preset", "off")
+            eligible = page.get("lettering_mode") == "overlay" or page.get(
+                "finish_preset_explicit", False
+            )
+            strength = _PRINT_STRENGTHS.get(preset)
+            if image_bytes and eligible and strength is not None:
+                page_identity = (
+                    page.get("page_id") or f"{project_id}/page-{page.get('page_number', idx)}"
+                )
+                jobs[idx] = (image_bytes, page_identity, preset, strength)
+
+        with page_results(_finish_page, jobs) as result:
+            for idx, page in enumerate(pages_data, start=1):
+                image_bytes = page.get("image_bytes")
+                if not image_bytes:
+                    raise ExportIncompleteError(
+                        f"Page {page.get('page_number', idx)} has no stored image to export."
+                    )
+                # The provider's untouched file is the provenance source for any display copy.
+                if not page.get("source_bytes"):
+                    page["source_bytes"] = image_bytes
+                if idx in jobs:
+                    display_bytes, derivative_key = result(idx)
+                    if self.storage_adapter is not None:
+                        self.storage_adapter.put(derivative_key, display_bytes, "image/jpeg")
+                        page["finished_image_url"] = derivative_key
+                    if not page.get("original_image_bytes"):
+                        page["original_image_bytes"] = image_bytes
+                    page["image_bytes"] = display_bytes
+
     def build_pdf(
         self,
         project_id: str,
@@ -212,40 +263,7 @@ class PdfWriter:
         sources_preserved: bool = False,
     ) -> bytes:
         """Assemble all document pages, embedded images, metadata, and cross-reference table."""
-        for idx, page in enumerate(pages_data, start=1):
-            image_bytes = page.get("image_bytes")
-            if not image_bytes:
-                raise ExportIncompleteError(
-                    f"Page {page.get('page_number', idx)} has no stored image to export."
-                )
-            # The provider's untouched file is the provenance source, whatever display copy follows.
-            if not page.get("source_bytes"):
-                page["source_bytes"] = image_bytes
-            preset = page.get("finish_preset", "off")
-            eligible = page.get("lettering_mode") == "overlay" or page.get(
-                "finish_preset_explicit", False
-            )
-            strength = {
-                "print": FinishStrength.PRINT,
-                "print-plus": FinishStrength.PLUS,
-                "print-heavy": FinishStrength.HEAVY,
-            }.get(preset)
-            if eligible and strength is not None:
-                page_identity = (
-                    page.get("page_id") or f"{project_id}/page-{page.get('page_number', idx)}"
-                )
-                display_bytes = _finished_display_jpeg(
-                    image_bytes, page_seed(f"{page_identity}/{preset}"), strength
-                )
-                derivative_hash = hashlib.sha256(display_bytes).hexdigest()
-                derivative_key = f"finishes/{page_identity}/{preset}/{derivative_hash}.jpg"
-                if self.storage_adapter is not None:
-                    self.storage_adapter.put(derivative_key, display_bytes, "image/jpeg")
-                    page["finished_image_url"] = derivative_key
-                if not page.get("original_image_bytes"):
-                    page["original_image_bytes"] = image_bytes
-                page["image_bytes"] = display_bytes
-
+        self._finish_pages(project_id, pages_data)
         checked = [eligibility(page) for page in pages_data]
         self.warnings = [warning for _, warning in checked if warning]
         catalog_id = self._reserve_id()
