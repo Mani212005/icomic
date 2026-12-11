@@ -146,6 +146,7 @@ func TestRealDBApprovalRouteRejectsMissingAndForeignEntities(t *testing.T) {
 	server := api.NewServer(c.repo, credits.NewPersistentCreditService(c.repo),
 		jobs.NewPersistentJobService(c.repo), gen.NewFakeAIServiceClient(),
 		auth.NewDevAuthenticator(true, c.user.ID), auth.NewDefaultImageHosting("/media"), 2)
+	t.Cleanup(server.WaitDispatches)
 	handler := server.NewRouter()
 	for _, tc := range []struct {
 		id     string
@@ -466,6 +467,7 @@ func TestRealDBApprovalAndAllocationFlowThroughHTTP(t *testing.T) {
 	ai := gen.NewFakeAIServiceClient()
 	must(t, repo.RecordAdjustment(ctx, user.ID, project.ID, 50))
 	server := api.NewServer(repo, credits.NewPersistentCreditService(repo), jobs.NewPersistentJobService(repo), ai, auth.NewDevAuthenticator(true, user.ID), auth.NewDefaultImageHosting("/media"), 2)
+	t.Cleanup(server.WaitDispatches)
 	handler := server.NewRouter()
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()

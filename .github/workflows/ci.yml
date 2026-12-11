@@ -367,13 +367,13 @@ jobs:
           cd frontend
           npm run check
 
-      - name: Run Unit Tests
-        run: |
-          cd frontend
-          npm test
-
       - name: Build Application and Check Private Configuration
         run: make check-browser-bundle
+
+      # The bundle check above already ran the production build, so skip the pretest rebuild.
+      - name: Run Unit Tests
+        working-directory: frontend
+        run: npm run test:suites
 
       - name: Restore headless Chromium
         uses: actions/cache@v4
