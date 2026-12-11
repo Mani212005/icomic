@@ -370,7 +370,7 @@ jobs:
       - name: Build Application and Check Private Configuration
         run: make check-browser-bundle
 
-      # The bundle check above already runs the production build from pretest.
+      # The bundle check above already ran the production build, so skip the pretest rebuild.
       - name: Run Unit Tests
         working-directory: frontend
         run: npm run test:suites
