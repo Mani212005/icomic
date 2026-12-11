@@ -125,13 +125,15 @@ func TestRealDBCancelWhileRunningIsSettlingAndKeepsResultAndCost(t *testing.T) {
 	jobID, _ := f.jobStatus(t)
 
 	started := make(chan struct{}, 1)
-	release := make(chan struct{})
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
 	queue := &savedQueue{before: func(gen.GenerateCharacterReferenceRequest) error {
 		started <- struct{}{}
-		<-release
+		<-gate
 		return nil
 	}}
 	server := f.server(f.repo, queue.client())
+	t.Cleanup(release) // runs before the server's wait, so a failed test cannot hang its delivery
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -157,7 +159,7 @@ func TestRealDBCancelWhileRunningIsSettlingAndKeepsResultAndCost(t *testing.T) {
 		t.Fatal("a settling job must not be refunded")
 	}
 
-	close(release)
+	release()
 	<-finished
 	if _, status := f.jobStatus(t); status != "done" {
 		t.Fatalf("the settling job must finish with its result, got %s", status)

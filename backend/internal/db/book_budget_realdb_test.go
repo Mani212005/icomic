@@ -309,6 +309,7 @@ func TestRealDBConcurrentBookBudgetBoundaries(t *testing.T) {
 func assertBudgetHTTP(t *testing.T, repo *db.PostgresRepository, user *domain.User, character *domain.Character, code string) {
 	t.Helper()
 	server := api.NewServer(repo, credits.NewPersistentCreditService(repo), jobs.NewPersistentJobService(repo), gen.NewFakeAIServiceClient(), auth.NewDevAuthenticator(true, user.ID), auth.NewDefaultImageHosting(""), 5)
+	t.Cleanup(server.WaitDispatches)
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/characters/"+character.ID+"/reference-image", nil)
 	request.Header.Set("X-User-ID", user.ID)

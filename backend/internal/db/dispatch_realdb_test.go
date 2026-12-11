@@ -71,6 +71,7 @@ func (r *failingCharacterSaves) UpdateCharacter(ctx context.Context, ch *domain.
 }
 
 type dispatchFixture struct {
+	t         *testing.T
 	pool      *sql.DB
 	repo      *db.PostgresRepository
 	ctx       context.Context
@@ -90,13 +91,15 @@ func newDispatchFixture(t *testing.T) *dispatchFixture {
 	must(t, repo.CreateCharacter(ctx, character))
 	_, err := pool.ExecContext(ctx, `INSERT INTO credit_ledger(user_id,transaction_type,amount,balance_after) VALUES($1::uuid,'adjustment',50,50)`, user.ID)
 	must(t, err)
-	return &dispatchFixture{pool, repo, ctx, user, project, character}
+	return &dispatchFixture{t, pool, repo, ctx, user, project, character}
 }
 
 // server builds a backend process over the shared database: a "restart" is a second server.
+// Deliveries it starts in the background finish before the test schema is dropped.
 func (f *dispatchFixture) server(repo db.Repository, ai gen.AIService) *api.Server {
 	server := api.NewServer(repo, credits.NewPersistentCreditService(f.repo), jobs.NewPersistentJobService(f.repo), ai, auth.NewDevAuthenticator(true, f.user.ID), auth.NewDefaultImageHosting("/media"), 5)
 	server.Dispatches = f.repo
+	f.t.Cleanup(server.WaitDispatches)
 	return server
 }
 
@@ -395,13 +398,15 @@ func (f *dispatchFixture) pollJob(t *testing.T, server *api.Server, jobID string
 func TestRealDBReceiptPrecedesSlowProviderAndRepeatedKeyNeverChargesTwice(t *testing.T) {
 	f := newDispatchFixture(t)
 	started := make(chan struct{}, 1)
-	release := make(chan struct{})
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
 	queue := &savedQueue{before: func(gen.GenerateCharacterReferenceRequest) error {
 		started <- struct{}{}
-		<-release
+		<-gate
 		return nil
 	}}
 	server := f.server(f.repo, queue.client())
+	t.Cleanup(release) // runs before the server's wait, so a failed test cannot hang its delivery
 
 	begin := time.Now()
 	rec := f.generateKeyed(server, "click-1")
@@ -439,7 +444,7 @@ func TestRealDBReceiptPrecedesSlowProviderAndRepeatedKeyNeverChargesTwice(t *tes
 		t.Fatalf("recovery and duplicate clicks must not charge again, got %d debits", f.ledger(t, "debit"))
 	}
 
-	close(release)
+	release()
 	server.WaitDispatches()
 	if got := f.pollJob(t, server, jobID); got != "done" {
 		t.Fatalf("the job must finish, got %s", got)
