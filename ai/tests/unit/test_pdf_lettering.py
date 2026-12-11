@@ -5,6 +5,7 @@ import re
 import subprocess
 import zipfile
 import zlib
+from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -16,10 +17,12 @@ from PIL import Image
 
 from app.adapters.storage.fake import FakeStorageAdapter
 from app.gen.models import LetteringDocument, PageExportItem
+from app.services import export_workers
+from app.services import pdf as pdf_module
 from app.services.lettering import layout_page
 from app.services.lettering.pdf import PdfLettering, bubble_path
 from app.services.pdf import PdfAssemblyService, PdfWriter
-from tests.image_fixtures import placeholder_png
+from tests.image_fixtures import image_bytes, placeholder_png
 
 FIXTURES = Path(__file__).parents[1] / "fixtures/lettering"
 
@@ -733,3 +736,123 @@ def test_png_zip_leaves_baked_pages_byte_identical_beside_lettered_ones():
     assert not warnings
     assert files["pages/page-002.png"] == baked["image_bytes"]
     assert "lettering" not in manifest["pages"][1] and manifest["pages"][0]["lettering"] == "drawn"
+
+
+@pytest.fixture
+def export_futures(monkeypatch):
+    futures = []
+
+    class ObservedPool(export_workers.ProcessPoolExecutor):
+        def submit(self, *args, **kwargs):
+            future = super().submit(*args, **kwargs)
+            futures.append(future)
+            return future
+
+    monkeypatch.setattr(export_workers, "ProcessPoolExecutor", ObservedPool)
+    monkeypatch.setattr(export_workers, "_available_cores", lambda: 2)
+    return futures
+
+
+@pytest.mark.parametrize(
+    "page_size,disclosure,layouts,formats",
+    [
+        ("A4", True, ("speech-tail", "narration", "thought"), ("PNG", "PNG", "PNG")),
+        (
+            "US_Letter",
+            False,
+            ("unicode-devanagari", "unicode-latin", None),
+            ("PNG", "JPEG", "WEBP"),
+        ),
+        ("Custom_Comic", True, (None, "thought", "speech-tail"), ("WEBP", "PNG", "JPEG")),
+    ],
+)
+def test_parallel_exports_match_serial_bytes(
+    page_size, disclosure, layouts, formats, monkeypatch, export_futures
+):
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 11, 12, tzinfo=tz)
+
+    monkeypatch.setattr(pdf_module, "datetime", FixedDateTime)
+    storage = FakeStorageAdapter()
+    original, baked = image_bytes("original", "PNG"), image_bytes("baked", "PNG")
+    original_url = storage.put("original.png", original, "image/png")
+    items = []
+    for number, (name, image_format, preset) in enumerate(
+        zip(layouts, formats, ("print", "print-plus", "print-heavy")), start=1
+    ):
+        art = image_bytes(str(number), image_format)
+        items.append(
+            PageExportItem(
+                page_id=f"page-{number}" if number != 2 else None,
+                page_number=number,
+                image_url=storage.put(f"pages/{number}", art, f"image/{image_format.lower()}"),
+                original_image_url=original_url if number == 2 else None,
+                provenance_metadata={"source_hash": sha256(art).hexdigest()},
+                lettering_mode="overlay",
+                lettering=page(name)["lettering"] if name else None,
+                finish_preset=preset,
+            )
+        )
+    items.insert(
+        1,
+        PageExportItem(
+            page_number=4,
+            image_url=storage.put("baked.png", baked, "image/png"),
+            provenance_metadata={"source_hash": sha256(baked).hexdigest()},
+        ),
+    )
+    service = PdfAssemblyService(storage)
+
+    def export():
+        results = (
+            service.assemble_pdf("project", "Parallel Export", page_size, disclosure, items),
+            service.assemble_png_zip("project", "Parallel Export", disclosure, items),
+        )
+        return [
+            (storage.get(url), preserved, count, warnings)
+            for url, preserved, count, warnings in results
+        ]
+
+    with monkeypatch.context() as serial:
+        serial.setattr(export_workers, "_available_cores", lambda: 1)
+        expected = export()
+    assert not export_futures
+
+    assert export() == expected
+    assert len(export_futures) == 6
+    assert all(future.exception() is None for future in export_futures)
+
+
+@pytest.mark.parametrize("export_format", ["pdf", "png_zip"])
+def test_parallel_export_raises_the_same_page_error(export_format, monkeypatch, export_futures):
+    storage = FakeStorageAdapter()
+    art = image_bytes("jpeg", "JPEG")
+    items = [
+        PageExportItem(
+            page_number=index,
+            image_url=storage.put(f"pages/{index}.jpg", data, "image/jpeg"),
+            lettering_mode="overlay",
+            finish_preset="print",
+        )
+        for index, data in enumerate((art, art[:-20], b"invalid", art), start=1)
+    ]
+    service = PdfAssemblyService(storage)
+    args = ("project", "Broken Art", True, items)
+    if export_format == "pdf":
+        export = service.assemble_pdf
+        args = (*args[:2], "A4", *args[2:])
+    else:
+        export = service.assemble_png_zip
+
+    with monkeypatch.context() as serial:
+        serial.setattr(export_workers, "_available_cores", lambda: 1)
+        with pytest.raises(OSError, match="image file is truncated") as expected:
+            export(*args)
+    assert not export_futures
+
+    with pytest.raises(type(expected.value)) as actual:
+        export(*args)
+    assert actual.value.args == expected.value.args
+    assert actual.value is export_futures[1].exception()

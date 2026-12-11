@@ -10,11 +10,13 @@ from PIL import Image
 
 from ..adapters.meta_http import detect_image_media_type
 from ..gen.models import LetteringLayout
+from .export_workers import page_results
 from .images import IMAGE_EXTENSIONS
 from .lettering.raster import draw_lettering
 
 # Fixed timestamps keep the archive reproducible for the same inputs.
 _ZIP_EPOCH = (2020, 1, 1, 0, 0, 0)
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 DISCLOSURE = (
     "AI-generation disclosure: this comic was created with Icomic AI using Meta generative "
@@ -30,7 +32,7 @@ def _png(data: bytes, lettering: LetteringLayout | None = None) -> tuple[bytes, 
     with Image.open(BytesIO(data)) as source:
         source.load()
         width, height = source.size
-        if lettering is None and data.startswith(b"\x89PNG\r\n\x1a\n"):
+        if lettering is None and data.startswith(_PNG_SIGNATURE):
             return data, width, height
         page = (
             draw_lettering(source, lettering)
@@ -58,37 +60,48 @@ def build_png_zip(
     layouts = layouts or [None] * len(pages_data)
     files: list[tuple[str, bytes]] = []
     manifest_pages = []
-    for index, page in enumerate(pages_data, start=1):
-        stem = f"page-{index:03d}"
-        layout = layouts[index - 1]
-        png, width, height = _png(page["image_bytes"], layout)
-        entry: dict[str, Any] = {
-            "page_number": page["page_number"],
-            "file": f"pages/{stem}.png",
-            "width": width,
-            "height": height,
-            "sha256": hashlib.sha256(png).hexdigest(),
-            "converted_from_source": png != page["source_bytes"],
-        }
-        files.append((entry["file"], png))
-        # The provider's exact bytes are the provenance record; the PNG may be a conversion.
-        source = page["source_bytes"]
-        if source == png:
-            entry["source_file"] = entry["file"]
-        else:
-            entry["source_file"] = f"sources/{stem}-source.{_extension(source)}"
-            files.append((entry["source_file"], source))
-        entry["source_sha256"] = hashlib.sha256(source).hexdigest()
-        entry["source_verified"] = page["source_verified"]
-        original = page.get("original_image_bytes")
-        if original and original not in (png, source):
-            entry["original_file"] = f"sources/{stem}-original.{_extension(original)}"
-            files.append((entry["original_file"], original))
-        if page.get("lettering_mode") == "overlay":
-            # A withheld page carries the unlettered artwork; the export response warns about it.
-            entry["lettering"] = "drawn" if layout else "withheld"
-        entry["provenance"] = page["provenance_metadata"]
-        manifest_pages.append(entry)
+    # Baked PNGs need only validation. Keep their encoded bytes out of the process pipes.
+    jobs = {}
+    for index, (page, layout) in enumerate(zip(pages_data, layouts), start=1):
+        data = page.get("image_bytes")
+        if data and (layout is not None or not data.startswith(_PNG_SIGNATURE)):
+            jobs[index] = (data, layout)
+
+    with page_results(_png, jobs) as result:
+        for index, page in enumerate(pages_data, start=1):
+            stem = f"page-{index:03d}"
+            layout = layouts[index - 1]
+            if index in jobs:
+                png, width, height = result(index)
+            else:
+                png, width, height = _png(page["image_bytes"], layout)
+            entry: dict[str, Any] = {
+                "page_number": page["page_number"],
+                "file": f"pages/{stem}.png",
+                "width": width,
+                "height": height,
+                "sha256": hashlib.sha256(png).hexdigest(),
+                "converted_from_source": png != page["source_bytes"],
+            }
+            files.append((entry["file"], png))
+            # The provider's exact bytes are the provenance record; the PNG may be a conversion.
+            source = page["source_bytes"]
+            if source == png:
+                entry["source_file"] = entry["file"]
+            else:
+                entry["source_file"] = f"sources/{stem}-source.{_extension(source)}"
+                files.append((entry["source_file"], source))
+            entry["source_sha256"] = hashlib.sha256(source).hexdigest()
+            entry["source_verified"] = page["source_verified"]
+            original = page.get("original_image_bytes")
+            if original and original not in (png, source):
+                entry["original_file"] = f"sources/{stem}-original.{_extension(original)}"
+                files.append((entry["original_file"], original))
+            if page.get("lettering_mode") == "overlay":
+                # A withheld page carries the unlettered artwork; warn in the export response.
+                entry["lettering"] = "drawn" if layout else "withheld"
+            entry["provenance"] = page["provenance_metadata"]
+            manifest_pages.append(entry)
 
     manifest = {
         "project_id": project_id,
