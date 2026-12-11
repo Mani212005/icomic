@@ -6,14 +6,21 @@ from app.services import export_workers
 
 
 @pytest.mark.parametrize(
-    "cores,job_count,requested_workers",
-    [(1, 5, []), (12, 2, []), (12, 5, [4]), (2, 5, [2])],
+    "cores,job_count,daemon,requested_workers",
+    [
+        (1, 5, False, []),
+        (12, 2, False, []),
+        (12, 5, False, [4]),
+        (2, 5, False, [2]),
+        (12, 5, True, []),
+    ],
 )
-def test_page_jobs_fall_back_to_serial(cores, job_count, requested_workers, monkeypatch):
+def test_page_jobs_fall_back_to_serial(cores, job_count, daemon, requested_workers, monkeypatch):
     pool = Mock()
     pool.submit.side_effect = OSError("cannot start export worker")
     start_pool = Mock(return_value=pool)
     monkeypatch.setattr(export_workers, "_available_cores", lambda: cores)
+    monkeypatch.setattr(export_workers, "current_process", lambda: Mock(daemon=daemon))
     monkeypatch.setattr(export_workers, "ProcessPoolExecutor", start_pool)
 
     jobs = {index: (-index,) for index in range(job_count)}
