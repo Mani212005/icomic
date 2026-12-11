@@ -305,6 +305,39 @@ def test_calm_art_search_reuses_scored_grid_with_identical_results():
                 )
 
 
+@pytest.mark.parametrize(
+    ("edge", "zone", "scores_grid"),
+    [
+        (None, Box(0, 5 / 128, 1, 1 / 16), True),
+        (None, Box(0, 6 / 128, 1, 1 / 16), False),
+        ("bottom", Box(0, 0, 1, 14 / 128), False),
+    ],
+)
+def test_reserved_zone_skips_grid_only_above_cost_limit(monkeypatch, edge, zone, scores_grid):
+    safety = art_safety._flat_map()
+    size = Box(0, 0, 1 / 2, 1 / 16)
+    panel = Box(0, 0, 1, 1)
+    floor = (-math.inf, -math.inf)
+    preferred = Box(0, zone.y, size.width, size.height)
+    calls = []
+    score = art_safety._slot_costs
+
+    def record_score(*args, **kwargs):
+        calls.append(args)
+        return score(*args, **kwargs)
+
+    monkeypatch.setattr(art_safety, "_slot_costs", record_score)
+    search = CalmArtSearch([zone], safety, 1, panel)
+    x, y, costs = search._zone_slots(size, edge)
+    assert bool(calls) is scores_grid
+    if scores_grid:
+        assert (x[0], y[0], costs[0]) == (0, zone.y, ZONE_COST_LIMIT)
+    else:
+        assert not costs.size
+    args = (size, [zone], [], 0, edge, floor, preferred, safety, 1, panel)
+    assert place_in_calm_art(*args) == scalar_place_in_calm_art(*args)
+
+
 def test_select_font_cache_returns_fresh_mutable_flags():
     font_a, flags_a = select_font("Hello world!")
     flags_a.append("mutated_by_caller")
@@ -408,7 +441,7 @@ def test_layout_page_cached_search_matches_uncached_scalar_search_bit_for_bit(mo
         uncached = layout_bytes(layout_page(doc, art_image=art, subjects=subs))
         assert optimized[name] == uncached, name
 
-    # Also verify a full art-aware page end-to-end against the scalar oracle.
+    # Verify every document end-to-end against the scalar oracle.
     class _ScalarSearch(_UncachedSearch):
         def place(self, size, occupied, gap, edge, floor, preferred, *, search_zones=True):
             return scalar_place_in_calm_art(
@@ -426,3 +459,8 @@ def test_layout_page_cached_search_matches_uncached_scalar_search_bit_for_bit(mo
 
     monkeypatch.setattr(lettering, "CalmArtSearch", _ScalarSearch)
     assert optimized["live3-art"] == layout_bytes(layout_page(live3_doc, art_image=live3_art))
+    for name, doc, art, subs in cases:
+        if name != "live3-art":
+            assert optimized[name] == layout_bytes(
+                layout_page(doc, art_image=art, subjects=subs)
+            ), name

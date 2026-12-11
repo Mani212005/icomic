@@ -650,16 +650,22 @@ def _score_regions(
     """Build and score all art-valid slots (<= limit) for `regions`, independent of blockers."""
     step_x = max(size.width * 0.16, aspect / safety.width * 8)
     step_y = max(size.height * 0.16, 8 / safety.height)
+    area = max(size.width * size.height, 1e-12)
     found_x: list[np.ndarray] = []
     found_y: list[np.ndarray] = []
     found_costs: list[np.ndarray] = []
     for region in regions:
         if region.width < size.width or region.height < size.height:
             continue
+        y = region.bottom - size.height if edge == "bottom" else region.y
+        cost_panel = panel or region
+        # Top cost increases with y, area cost is fixed, and all other terms
+        # are nonnegative. Reject the whole region before building its grid.
+        top = max(0.0, (y + size.height - cost_panel.y) / max(cost_panel.height, 1e-12))
+        area_cost = COST_AREA * area / max(cost_panel.width * cost_panel.height, 1e-12)
+        if COST_TOP * top + area_cost > limit:
+            continue
         ys: list[float] = []
-        y = region.y
-        if edge == "bottom":
-            y = region.bottom - size.height
         while y <= region.bottom - size.height + 1e-9:
             ys.append(y)
             y += step_y
@@ -695,7 +701,7 @@ def _score_regions(
             grid_x[index],
             grid_y[index],
             size,
-            panel or region,
+            cost_panel,
             safety,
             aspect,
             busy=busy[index],
